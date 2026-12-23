@@ -283,8 +283,11 @@ router.get('/vendor', async (req, res) => {
   if (range.error) return res.status(400).json({ status: 'ERROR', message: range.error });
 
   const filterVendorId = req.query.vendorId ? Number(req.query.vendorId) : null;
-  const vendorFilterSql = Number.isInteger(filterVendorId) && filterVendorId > 0 ? 'WHERE v.id = ?' : '';
-  const vendorParams = Number.isInteger(filterVendorId) && filterVendorId > 0 ? [filterVendorId] : [];
+  const hasVendorFilter = Number.isInteger(filterVendorId) && filterVendorId > 0;
+  const vendorFilterSql = hasVendorFilter ? 'WHERE v.id = ?' : '';
+  const vendorParams = hasVendorFilter ? [filterVendorId] : [];
+  const txnVendorSql = hasVendorFilter ? 'AND t.vendor_id = ?' : '';
+  const txnParams = hasVendorFilter ? [range.fromTs, range.toTs, filterVendorId] : [range.fromTs, range.toTs];
 
   try {
     const [vendorRows] = await pool.execute(
@@ -322,23 +325,30 @@ router.get('/vendor', async (req, res) => {
     );
 
     const [txnRows] = await pool.execute(
-      `SELECT vendor_id,
-              SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
-              SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END) AS success_amt
-       FROM transactions
-       WHERE vendor_id IS NOT NULL AND created_at >= ? AND created_at <= ?
-       GROUP BY vendor_id`,
-      [range.fromTs, range.toTs]
+      `SELECT t.vendor_id,
+              COALESCE(v.name, CONCAT('Vendor #', COALESCE(t.vendor_id, 0))) AS vendor_name,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN t.amount ELSE 0 END) AS total_amount,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN COALESCE(NULLIF(t.vendor_comm, 0), t.vendor_margin_amount, 0) ELSE 0 END) AS vendor_comm,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN COALESCE(NULLIF(t.user_comm, 0), t.retailer_comm_amount, 0) ELSE 0 END) AS user_comm,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN (t.amount - COALESCE(NULLIF(t.vendor_comm, 0), t.vendor_margin_amount, 0)) ELSE 0 END) AS net_vendor_debit,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN (COALESCE(NULLIF(t.vendor_comm, 0), t.vendor_margin_amount, 0) - COALESCE(NULLIF(t.user_comm, 0), t.retailer_comm_amount, 0)) ELSE 0 END) AS profit
+       FROM transactions t
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.created_at >= ? AND t.created_at <= ?
+         ${txnVendorSql}
+       GROUP BY t.vendor_id, vendor_name`,
+      txnParams
     );
 
     const periodMap = new Map(vtPeriodRows.map((r) => [r.vendor_id, r]));
     const afterMap = new Map(vtAfterRows.map((r) => [r.vendor_id, Number(r.after_net || 0)]));
-    const txnMap = new Map(txnRows.map((r) => [r.vendor_id, r]));
+    const txnMap = new Map(txnRows.map((r) => [r.vendor_id ?? null, r]));
+    const seenVendorIds = new Set();
 
-    const rows = vendorRows.map((v) => {
-      const vp = periodMap.get(v.id) || {};
-      const t = txnMap.get(v.id) || {};
-      const afterNet = afterMap.get(v.id) || 0;
+    const buildVendorRow = (v, t) => {
+      const vp = v.id ? periodMap.get(v.id) || {} : {};
+      const afterNet = v.id ? afterMap.get(v.id) || 0 : 0;
 
       const paymentAdded = round2(vp.payment_added);
       const paymentPulled = round2(vp.payment_pulled);
@@ -347,8 +357,15 @@ router.get('/vendor', async (req, res) => {
       const refunds = round2(vp.refunds);
       const balDelta = round2(paymentAdded - paymentPulled + refunds - rechargeUsed);
 
-      const closingBal = round2(Number(v.balance_inr || 0) - afterNet);
-      const openingBal = round2(closingBal - balDelta);
+      const closingBal = v.id ? round2(Number(v.balance_inr || 0) - afterNet) : 0;
+      const openingBal = v.id ? round2(closingBal - balDelta) : 0;
+
+      const totalAmount = round2(t.total_amount);
+      const vendorComm = round2(t.vendor_comm);
+      const userComm = round2(t.user_comm);
+      const netVendorDebit = round2(t.net_vendor_debit);
+      const profit = round2(t.profit);
+      const txns = Number(t.success_count || 0);
 
       return {
         vendor_id: v.id,
@@ -359,10 +376,33 @@ router.get('/vendor', async (req, res) => {
         recharge_used: rechargeUsed,
         refunds,
         closing_bal: closingBal,
-        success_count: Number(t.success_count || 0),
-        success_amt: round2(t.success_amt),
+        txns,
+        success_count: txns,
+        total_amount: totalAmount,
+        success_amt: totalAmount,
+        vendor_comm: vendorComm,
+        net_vendor_debit: netVendorDebit,
+        user_comm: userComm,
+        profit,
+        net_profit: profit,
       };
+    };
+
+    const rows = vendorRows.map((v) => {
+      seenVendorIds.add(v.id);
+      return buildVendorRow(v, txnMap.get(v.id) || {});
     });
+
+    for (const [vid, t] of txnMap.entries()) {
+      if (vid !== null && seenVendorIds.has(vid)) continue;
+      if (Number(t.success_count || 0) === 0 && round2(t.total_amount) === 0) continue;
+      rows.push(
+        buildVendorRow(
+          { id: vid, name: vid === null ? 'Unassigned Vendor' : t.vendor_name, balance_inr: 0 },
+          t
+        )
+      );
+    }
 
     return res.status(200).json({
       status: 'OK',
@@ -376,8 +416,15 @@ router.get('/vendor', async (req, res) => {
         'recharge_used',
         'refunds',
         'closing_bal',
+        'txns',
         'success_count',
+        'total_amount',
         'success_amt',
+        'vendor_comm',
+        'net_vendor_debit',
+        'user_comm',
+        'profit',
+        'net_profit',
       ]),
     });
   } catch (err) {
@@ -417,8 +464,8 @@ router.get('/vendor-opwise', async (req, res) => {
               SUM(CASE WHEN t.status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
               SUM(CASE WHEN t.status = 'SUCCESS' THEN t.amount ELSE 0 END) AS success_amt,
               SUM(CASE WHEN t.status = 'FAILED' THEN 1 ELSE 0 END) AS failed_count,
-              SUM(CASE WHEN t.status = 'SUCCESS' THEN t.vendor_margin_amount ELSE 0 END) AS vendor_comm,
-              SUM(CASE WHEN t.status = 'SUCCESS' THEN t.net_profit_amount ELSE 0 END) AS net_profit
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN COALESCE(NULLIF(t.vendor_comm, 0), t.vendor_margin_amount, 0) ELSE 0 END) AS vendor_comm,
+              SUM(CASE WHEN t.status = 'SUCCESS' THEN COALESCE(NULLIF(t.admin_profit, 0), t.net_profit_amount, 0) ELSE 0 END) AS net_profit
        FROM transactions t
        LEFT JOIN vendors v ON v.id = t.vendor_id
        WHERE ${conditions.join(' AND ')}
