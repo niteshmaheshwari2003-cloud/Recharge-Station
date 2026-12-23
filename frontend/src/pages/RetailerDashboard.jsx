@@ -1,0 +1,514 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import client from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { useAutoRefresh } from '../context/AutoRefreshContext';
+import AutoRefreshControl from '../components/AutoRefreshControl';
+import DashboardLayout from '../components/DashboardLayout';
+import TransactionsTable from '../components/TransactionsTable';
+import InvoicesTable from '../components/InvoicesTable';
+import StatusBadge from '../components/StatusBadge';
+import RetailerFundsSection from '../components/RetailerFundsSection';
+import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
+import RetailerWhatsAppSection from '../components/RetailerWhatsAppSection';
+import TwoFactorSettingsSection from '../components/TwoFactorSettingsSection';
+import { CIRCLES, OPERATORS } from '../utils/constants';
+import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
+
+export default function RetailerDashboard() {
+  const { user, refreshUser, logout } = useAuth();
+  const { refreshEvent } = useAutoRefresh();
+  const [activeTab, setActiveTab] = useState('recharge');
+  const [transactions, setTransactions] = useState([]);
+  const [complaints, setComplaints] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [walletRefreshKey, setWalletRefreshKey] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  // Recharge form state
+  const [mobile, setMobile] = useState('');
+  const [operator, setOperator] = useState('JIO');
+  const [circle, setCircle] = useState('MP & CG');
+  const [amount, setAmount] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [banner, setBanner] = useState({ type: '', text: '' });
+
+  // Raise complaint modal state
+  const [complaintTxn, setComplaintTxn] = useState(null);
+  const [complaintReason, setComplaintReason] = useState('');
+  const [raisingComplaint, setRaisingComplaint] = useState(false);
+
+  const loadData = useCallback(
+    async (isRefresh = false, bumpWallet = true) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+
+      try {
+        const [, txnsRes, complaintsRes, invoicesRes] = await Promise.all([
+          refreshUser(),
+          client.get('/transactions', { params: { limit: 100 } }),
+          client.get('/complaints'),
+          client.get('/invoices'),
+        ]);
+        setTransactions(txnsRes.data.transactions || []);
+        setComplaints(complaintsRes.data.complaints || []);
+        setInvoices(invoicesRes.data.invoices || []);
+        if (bumpWallet) {
+          setWalletRefreshKey((k) => k + 1);
+        }
+      } catch (err) {
+        setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to load dashboard data') });
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [refreshUser]
+  );
+
+  useEffect(() => {
+    loadData(false, false);
+  }, [loadData]);
+
+  useEffect(() => {
+    if (refreshEvent.tick > 0) {
+      loadData(true, false);
+    }
+  }, [refreshEvent, loadData]);
+
+  const pendingComplaintsCount = useMemo(
+    () => complaints.filter((c) => c.status === 'PENDING').length,
+    [complaints]
+  );
+
+  const retailerNavGroups = useMemo(
+    () => [
+      { id: 'recharge', label: 'Recharge & Transactions' },
+      { id: 'funds', label: 'Add Money / Auto Load' },
+      { id: 'complaints', label: 'Disputes', badge: pendingComplaintsCount },
+      {
+        id: 'account',
+        label: 'Account',
+        items: [
+          { id: 'invoices', label: 'My GST Invoices' },
+          { id: 'docs', label: 'API Docs' },
+        ],
+      },
+      {
+        id: 'profile',
+        label: 'Profile',
+        items: [
+          { id: 'alerts', label: 'Profile / Alerts' },
+          { id: 'api-settings', label: 'API Settings / Developer API' },
+          { id: 'security', label: 'Security / 2FA' },
+          { id: 'ret-div', divider: true },
+          { id: 'logout', label: 'Logout', danger: true, onClick: logout },
+        ],
+      },
+    ],
+    [pendingComplaintsCount, logout]
+  );
+
+  async function handleCopyApiKey() {
+    if (!user?.api_key) return;
+    try {
+      await navigator.clipboard.writeText(user.api_key);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setBanner({ type: 'error', text: 'Clipboard copy not permitted by browser.' });
+    }
+  }
+
+  async function handleRecharge(e) {
+    e.preventDefault();
+    setSubmitting(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.post('/recharge', {
+        mobile,
+        operator,
+        circle,
+        amount: Number(amount),
+      });
+      setBanner({
+        type: 'success',
+        text: `Recharge ${data.status}: ${data.txn_id} (${data.operator} ${data.mobile} - ${formatINR(
+          data.amount
+        )})`,
+      });
+      setMobile('');
+      setAmount('');
+      await loadData(true);
+      setTimeout(() => {
+        loadData(true);
+      }, 2500);
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRaiseComplaint(e) {
+    e.preventDefault();
+    if (!complaintTxn) return;
+    setRaisingComplaint(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.post('/complaints', {
+        txn_id: complaintTxn.txn_id,
+        reason: complaintReason,
+      });
+      setBanner({
+        type: 'success',
+        text: `Complaint #${data.complaint.id} raised for ${complaintTxn.txn_id}.`,
+      });
+      setComplaintTxn(null);
+      setComplaintReason('');
+      await loadData(true);
+    } catch (err) {
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to raise complaint') });
+    } finally {
+      setRaisingComplaint(false);
+    }
+  }
+
+  return (
+    <DashboardLayout
+      title="Retailer Portal"
+      subtitle="Submit instant recharges, raise disputes, and download GST invoices"
+      navGroups={retailerNavGroups}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      onBrandClick={() => setActiveTab('recharge')}
+      onWalletClick={() => setActiveTab('funds')}
+      onCreditClick={() => setActiveTab('funds')}
+      walletRefreshKey={walletRefreshKey}
+      onRefresh={() => loadData(true)}
+      refreshing={refreshing}
+    >
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
+          <div className="text-xs font-semibold uppercase text-slate-500">Live Wallet Balance</div>
+          <div className="mt-2 text-3xl font-bold text-indigo-700">
+            {formatINR(user?.wallet_balance)}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">Account: {user?.email || user?.name}</div>
+        </div>
+
+        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
+          <div className="text-xs font-semibold uppercase text-slate-500">Your API Key</div>
+          <div className="mt-2 flex items-center gap-2">
+            <code className="flex-1 truncate rounded-lg bg-slate-100 px-3 py-2 text-xs font-mono text-slate-800">
+              {user?.api_key || '-'}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyApiKey}
+              className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 shrink-0"
+            >
+              {copied ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+          <div className="mt-1.5 text-xs text-slate-500">
+            Send as <code className="font-mono">x-api-key</code> header for direct API calls.
+          </div>
+        </div>
+      </div>
+
+      {banner.text && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            banner.type === 'error'
+              ? 'border-rose-200 bg-rose-50 text-rose-800'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          {banner.text}
+        </div>
+      )}
+
+      {activeTab === 'recharge' && (
+        <div className="space-y-6">
+          <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm">
+            <h2 className="text-sm font-bold text-slate-900 mb-4">New Mobile Recharge</h2>
+            <form
+              onSubmit={handleRecharge}
+              className="grid grid-cols-1 sm:grid-cols-5 gap-4 items-end"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Mobile Number
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  placeholder="9876543210"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Operator</label>
+                <select
+                  value={operator}
+                  onChange={(e) => setOperator(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                >
+                  {OPERATORS.map((op) => (
+                    <option key={op} value={op}>
+                      {op}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Circle</label>
+                <select
+                  value={circle}
+                  onChange={(e) => setCircle(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                >
+                  {CIRCLES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="199"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {submitting ? 'Submitting...' : 'Submit Recharge'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">My Transactions</h2>
+              <AutoRefreshControl refreshing={refreshing} />
+            </div>
+            <TransactionsTable
+              transactions={transactions}
+              loading={loading}
+              renderAction={(txn) => {
+                const activeComp = complaints.find(
+                  (c) =>
+                    c.txn_id === txn.txn_id &&
+                    ['PENDING', 'OPEN', 'IN_PROGRESS'].includes(c.status)
+                );
+                if (activeComp) {
+                  return (
+                    <span
+                      title={`Complaint already pending (#${activeComp.id} — ${activeComp.status}). Wait until resolved.`}
+                      className="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 cursor-not-allowed"
+                    >
+                      Complaint #{activeComp.id} ({activeComp.status})
+                    </span>
+                  );
+                }
+                if (txn.status !== 'SUCCESS') {
+                  const msg =
+                    txn.status === 'FAILED'
+                      ? 'No Complaint (Already Refunded)'
+                      : 'No Complaint (Use Auto-Check)';
+                  return (
+                    <span
+                      title={msg}
+                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-400 cursor-not-allowed"
+                    >
+                      {msg}
+                    </span>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComplaintTxn(txn);
+                      setComplaintReason('');
+                    }}
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  >
+                    Raise Complaint
+                  </button>
+                );
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'complaints' && (
+        <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">My Complaints</h2>
+            <AutoRefreshControl onManualRefresh={() => loadData(true)} refreshing={refreshing} />
+          </div>
+          {loading ? (
+            <div className="py-10 text-center text-sm text-slate-500">Loading complaints...</div>
+          ) : complaints.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-500">
+              No complaints raised yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">ID</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">RecId</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">CustomerNo</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Reason</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">
+                      Admin Remark
+                    </th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {complaints.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 text-slate-600">#{c.id}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-800">{c.txn_id}</td>
+                      <td className="px-4 py-3 font-medium text-slate-800">{c.customer_no}</td>
+                      <td className="px-4 py-3 text-slate-600">{c.reason || '-'}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={c.status} />
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600">
+                        {c.admin_remark || '-'}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {formatDateTime(c.created_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}
+
+      {activeTab === 'invoices' && (
+        <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200">
+            <h2 className="text-sm font-bold text-slate-900">My GST Invoices</h2>
+          </div>
+          <div className="p-2">
+            <InvoicesTable invoices={invoices} loading={loading} />
+          </div>
+        </div>
+      )}
+
+      {(activeTab === 'docs' || activeTab === 'api-settings') && (
+        <RetailerApiDocsSection apiKey={user?.api_key} onBanner={setBanner} />
+      )}
+
+      {activeTab === 'alerts' && <RetailerWhatsAppSection onBanner={setBanner} />}
+
+      {activeTab === 'security' && <TwoFactorSettingsSection onBanner={setBanner} />}
+
+      {complaintTxn && (() => {
+        const activeModalComp = complaints.find(
+          (c) =>
+            c.txn_id === complaintTxn.txn_id &&
+            ['PENDING', 'OPEN', 'IN_PROGRESS'].includes(c.status)
+        );
+        const resolvedModalComp = !activeModalComp
+          ? complaints.find(
+              (c) =>
+                c.txn_id === complaintTxn.txn_id &&
+                ['RESOLVED', 'CLOSED', 'REJECTED'].includes(c.status)
+            )
+          : null;
+
+        return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+            <h3 className="text-lg font-bold text-slate-900">Raise Recharge Complaint</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              {complaintTxn.txn_id} · {complaintTxn.operator} {complaintTxn.mobile} (
+              {formatINR(complaintTxn.amount)})
+            </p>
+            {activeModalComp && (
+              <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                Complaint already pending (#{activeModalComp.id} — {activeModalComp.status}). Wait
+                until it is resolved to raise another.
+              </div>
+            )}
+            {resolvedModalComp && (
+              <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                Previous complaint resolved (#{resolvedModalComp.id} — {resolvedModalComp.status}) —
+                you may re-raise if needed.
+              </div>
+            )}
+            <form onSubmit={handleRaiseComplaint} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Reason / Issue Details
+                </label>
+                <textarea
+                  rows={3}
+                  disabled={Boolean(activeModalComp)}
+                  value={complaintReason}
+                  onChange={(e) => setComplaintReason(e.target.value)}
+                  placeholder="e.g., Customer did not receive recharge benefit"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setComplaintTxn(null)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={raisingComplaint || Boolean(activeModalComp)}
+                  className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {raisingComplaint ? 'Submitting...' : 'Submit Complaint'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+        );
+      })()}
+    </DashboardLayout>
+  );
+}

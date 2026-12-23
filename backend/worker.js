@@ -1,0 +1,432 @@
+const path = require('path');
+const axios = require('axios');
+const { Worker } = require('bullmq');
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
+
+const pool = require('./config/db');
+const { connection, RECHARGE_QUEUE_NAME } = require('./config/queue');
+const { finalizeTransaction } = require('./services/settlement');
+const { resolveVendorUrl } = require('./services/vendorService');
+const {
+  buildRoutingPlan,
+  matchStopRouteMessage,
+  disableVendorOnStopRule,
+  logKeywordFailoverAlert,
+  recordVendorResult,
+  createTransactionAttempt,
+  completeTransactionAttempt,
+} = require('./services/routingService');
+const { startStatusCron } = require('./statusCron');
+
+const VALID_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
+
+const PRE_SEND_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+  'ERR_BAD_URL',
+  'ERR_INVALID_URL',
+]);
+
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+function extractNetworkErrorCode(err) {
+  if (!err) return '';
+  if (typeof err.code === 'string' && err.code) return err.code.toUpperCase();
+  if (typeof err.cause?.code === 'string' && err.cause.code) return err.cause.code.toUpperCase();
+  if (Array.isArray(err.errors) && typeof err.errors[0]?.code === 'string') {
+    return err.errors[0].code.toUpperCase();
+  }
+  if (Array.isArray(err.cause?.errors) && typeof err.cause.errors[0]?.code === 'string') {
+    return err.cause.errors[0].code.toUpperCase();
+  }
+  return '';
+}
+
+function isPreSendConnectionError(err) {
+  if (!err || err.response) {
+    return false;
+  }
+  const code = extractNetworkErrorCode(err);
+  if (TIMEOUT_ERROR_CODES.has(code)) {
+    return false;
+  }
+  return PRE_SEND_ERROR_CODES.has(code);
+}
+
+/**
+ * Send recharge request to a single vendor and classify any response / pre-send error / timeout.
+ */
+async function attemptVendorCall(vendor, payload) {
+  const supplierUrl = resolveVendorUrl(vendor.api_url, '/api/supplier/recharge');
+  const headers = vendor.api_key ? { 'x-api-key': vendor.api_key } : undefined;
+
+  try {
+    const response = await axios.post(supplierUrl, payload, {
+      timeout: 15000,
+      headers,
+    });
+    const rawStatus = String(response.data?.status || '').toUpperCase();
+    const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PENDING';
+    const opRefId = response.data?.op_ref_id || null;
+    const vendorTxnId = response.data?.vendor_txn_id || opRefId || null;
+    const opTxnId = response.data?.op_txn_id || opRefId || null;
+    const cleanRespMsg =
+      response.data?.message || (status === 'SUCCESS' ? 'OK' : `HTTP ${response.status}`);
+    const msgPart = response.data?.message ? ` and msg=${response.data.message}` : '';
+    let statusMsg = `|p${vendor.priority}-v${vendor.id}-status=${status}${msgPart}${
+      opRefId ? ` ref=${opRefId}` : ''
+    }`;
+
+    if (status === 'SUCCESS') {
+      await recordVendorResult(vendor.id, payload.operator, true);
+    } else if (status === 'FAILED') {
+      const routingOutcome = await recordVendorResult(vendor.id, payload.operator, false);
+      if (routingOutcome?.failover_triggered) {
+        statusMsg += `|failover-to=${routingOutcome.to_vendor_id || 'none'}`;
+      }
+    }
+
+    return {
+      preSendFailure: false,
+      status,
+      rawMessage: cleanRespMsg,
+      opRefId,
+      vendorId: vendor.id,
+      vendorTxnId,
+      opTxnId,
+      statusMsg,
+    };
+  } catch (err) {
+    const errCode = extractNetworkErrorCode(err);
+    const errMsg = err.response?.data?.message || errCode || err.message || 'request error';
+    const routingOutcome = await recordVendorResult(vendor.id, payload.operator, false).catch(
+      () => null
+    );
+
+    if (isPreSendConnectionError(err)) {
+      const reasonCode = errCode || 'CONN_ERROR';
+      let statusMsg = `|p${vendor.priority}-v${vendor.id}-Not hit at vendor: ${reasonCode}`;
+      if (routingOutcome?.failover_triggered) {
+        statusMsg += `|failover-to=${routingOutcome.to_vendor_id || 'none'}`;
+      }
+      return {
+        preSendFailure: true,
+        errCode: reasonCode,
+        status: 'FAILED',
+        rawMessage: `Not hit: ${reasonCode}`,
+        opRefId: null,
+        vendorId: vendor.id,
+        vendorTxnId: null,
+        opTxnId: null,
+        statusMsg,
+      };
+    }
+
+    // Read timeout (ETIMEDOUT / ECONNABORTED) or post-send uncertainty -> stay PENDING unless vendor explicitly returned FAILED
+    const errStatus = String(err.response?.data?.status || '').toUpperCase();
+    const finalStatus = errStatus === 'FAILED' ? 'FAILED' : 'PENDING';
+    let statusMsg = `|p${vendor.priority}-v${vendor.id}-status=${finalStatus} and msg=${errMsg}`;
+    if (routingOutcome?.failover_triggered) {
+      statusMsg += `|failover-to=${routingOutcome.to_vendor_id || 'none'}`;
+    }
+
+    return {
+      preSendFailure: false,
+      status: finalStatus,
+      rawMessage: errMsg,
+      opRefId: err.response?.data?.op_ref_id || null,
+      vendorId: vendor.id,
+      vendorTxnId: err.response?.data?.vendor_txn_id || null,
+      opTxnId: err.response?.data?.op_txn_id || null,
+      statusMsg,
+    };
+  }
+}
+
+function formatAttemptTraceSegment(priorityOrder, vendorName, attempt) {
+  const label = `p${priorityOrder}-${vendorName}`;
+  const reason = attempt.rawMessage ? String(attempt.rawMessage).trim().slice(0, 80) : '';
+  if (attempt.status === 'SUCCESS') {
+    return `[${label}: SUCCESS${attempt.opTxnId ? ` (${attempt.opTxnId})` : ''}]`;
+  }
+  if (attempt.status === 'PENDING') {
+    return `[${label}: PENDING${reason ? ` - ${reason}` : ''}]`;
+  }
+  return `[${label}: FAIL${reason ? ` - ${reason}` : ''}]`;
+}
+
+/**
+ * Call routed vendor(s) using route_blocks, operator_circle_switches (AUTO vs MANUAL),
+ * vendor_backup_routes priority chain (P1 -> P2 -> P3), and stop_route_messages rules,
+ * recording every attempt in transaction_attempts.
+ */
+async function callSupplier(payload) {
+  let plan;
+  if (payload.target_vendor_id) {
+    const [targetRows] = await pool.execute(
+      'SELECT * FROM vendors WHERE id = ? AND is_active = 1 LIMIT 1',
+      [Number(payload.target_vendor_id)]
+    );
+    if (targetRows.length > 0) {
+      plan = {
+        blocked: false,
+        forcedCallbackPending: false,
+        routingMode: 'MANUAL',
+        candidates: [targetRows[0]],
+        reason: 'bulk-resend-target-vendor',
+      };
+    }
+  }
+
+  if (!plan) {
+    plan = await buildRoutingPlan({
+      user_id: payload.user_id,
+      operator: payload.operator,
+      circle: payload.circle,
+      amount: payload.amount,
+    });
+  }
+
+  if (plan.forcedCallbackPending) {
+    return {
+      status: 'PENDING',
+      opRefId: null,
+      vendorId: null,
+      vendorTxnId: null,
+      opTxnId: null,
+      statusMsg: `[${plan.reason}]`,
+    };
+  }
+
+  if (plan.blocked || !plan.candidates || plan.candidates.length === 0) {
+    return {
+      status: 'FAILED',
+      opRefId: null,
+      vendorId: null,
+      vendorTxnId: null,
+      opTxnId: null,
+      statusMsg: `[${plan.reason || 'no-eligible-vendor'}]`,
+    };
+  }
+
+  const baseOffset = Number(payload.attemptOffset || 0);
+  const traceSegments = [];
+
+  for (let idx = 0; idx < plan.candidates.length; idx += 1) {
+    const vendor = plan.candidates[idx];
+    const priorityOrder = baseOffset + idx + 1;
+
+    const attemptId = await createTransactionAttempt({
+      transactionId: payload.transaction_id,
+      ourTxnId: payload.our_txn_id,
+      priorityOrder,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+    });
+
+    const attempt = await attemptVendorCall(vendor, payload);
+
+    await completeTransactionAttempt(attemptId, {
+      status: attempt.status,
+      vendorTxnId: attempt.vendorTxnId,
+      opTxnId: attempt.opTxnId,
+      responseMsg: attempt.rawMessage || attempt.statusMsg,
+    });
+
+    traceSegments.push(formatAttemptTraceSegment(priorityOrder, vendor.name, attempt));
+
+    if (plan.routingMode === 'MANUAL') {
+      return {
+        ...attempt,
+        statusMsg: `${traceSegments.join(' | ')} (MANUAL)`,
+      };
+    }
+
+    if (attempt.status === 'SUCCESS' || (attempt.status === 'PENDING' && !attempt.preSendFailure)) {
+      return {
+        ...attempt,
+        statusMsg: traceSegments.join(' | '),
+      };
+    }
+
+    const nextVendor = plan.candidates[idx + 1] || null;
+
+    if (attempt.preSendFailure) {
+      if (!nextVendor) {
+        return {
+          status: 'FAILED',
+          opRefId: null,
+          vendorId: attempt.vendorId,
+          vendorTxnId: null,
+          opTxnId: null,
+          statusMsg: traceSegments.join(' | '),
+        };
+      }
+      continue;
+    }
+
+    // Vendor returned FAILED -> inspect stop_route_messages keyword rules
+    const matchedRule = await matchStopRouteMessage(
+      vendor.id,
+      attempt.rawMessage || attempt.statusMsg
+    );
+
+    if (!matchedRule) {
+      return {
+        ...attempt,
+        statusMsg: traceSegments.join(' | '),
+      };
+    }
+
+    if (matchedRule.action === 'STOP_ROUTE') {
+      traceSegments.push(`[STOP_ROUTE: ${matchedRule.match_keyword}]`);
+      return {
+        ...attempt,
+        status: 'FAILED',
+        statusMsg: traceSegments.join(' | '),
+      };
+    }
+
+    if (matchedRule.action === 'DISABLE_VENDOR') {
+      await disableVendorOnStopRule(vendor.id, payload.operator, matchedRule.match_keyword).catch(
+        () => {}
+      );
+      if (!nextVendor) {
+        return {
+          ...attempt,
+          status: 'FAILED',
+          statusMsg: traceSegments.join(' | '),
+        };
+      }
+      continue;
+    }
+
+    if (matchedRule.action === 'AUTO_FAILOVER') {
+      await logKeywordFailoverAlert(
+        payload.operator,
+        vendor.id,
+        nextVendor?.id || null,
+        matchedRule.match_keyword
+      ).catch(() => {});
+      if (!nextVendor) {
+        return {
+          ...attempt,
+          status: 'FAILED',
+          statusMsg: traceSegments.join(' | '),
+        };
+      }
+    }
+  }
+
+  const lastVendor = plan.candidates[plan.candidates.length - 1] || null;
+  return {
+    status: 'FAILED',
+    opRefId: null,
+    vendorId: lastVendor?.id ?? null,
+    vendorTxnId: null,
+    opTxnId: null,
+    statusMsg: traceSegments.join(' | ') || 'all-routes-exhausted',
+  };
+}
+
+async function processRechargeJob(job) {
+  const { txn_id, user_id, mobile, operator, circle, amount, our_txn_id } = job.data;
+
+  const [txnMetaRows] = await pool.execute(
+    `SELECT t.id, t.our_txn_id,
+            (SELECT COALESCE(MAX(ta.priority_order), 0)
+             FROM transaction_attempts ta
+             WHERE ta.transaction_id = t.id) AS max_attempt
+     FROM transactions t
+     WHERE t.txn_id = ?
+     LIMIT 1`,
+    [txn_id]
+  );
+
+  const transactionId = txnMetaRows[0]?.id || null;
+  const resolvedOurTxnId = txnMetaRows[0]?.our_txn_id || our_txn_id || txn_id;
+  const attemptOffset = Number(txnMetaRows[0]?.max_attempt || 0);
+
+  const { status: finalStatus, opRefId, vendorId, vendorTxnId, opTxnId, statusMsg } =
+    await callSupplier({
+      txn_id,
+      transaction_id: transactionId,
+      our_txn_id: resolvedOurTxnId,
+      attemptOffset,
+      user_id,
+      mobile,
+      operator,
+      circle,
+      amount,
+      target_vendor_id: job.data.target_vendor_id || null,
+    });
+
+  const result = await finalizeTransaction(
+    txn_id,
+    finalStatus,
+    opRefId,
+    ['ACCEPTED', 'PENDING'],
+    vendorId,
+    { setResTime: true, statusMsg, vendorTxnId, opTxnId }
+  );
+  if (!result.found) {
+    throw new Error(`Transaction ${txn_id} not found`);
+  }
+  if (result.skipped) {
+    return { txn_id, status: result.status, skipped: true };
+  }
+
+  return { txn_id, status: result.status, op_ref_id: result.op_ref_id };
+}
+
+if (require.main === module) {
+  const worker = new Worker(RECHARGE_QUEUE_NAME, processRechargeJob, {
+    connection,
+    concurrency: 50,
+  });
+
+  worker.on('completed', (job, result) => {
+    console.log(`Job ${job.id} completed:`, result);
+  });
+
+  worker.on('failed', (job, err) => {
+    console.error(`Job ${job?.id} failed:`, err.message);
+  });
+
+  console.log('Recharge worker started with concurrency 50');
+
+  const emitWorkerHeartbeat = () => {
+    connection
+      .set(
+        'service:heartbeat:worker',
+        JSON.stringify({
+          pid: process.pid,
+          concurrency: 50,
+          updated_at: new Date().toISOString(),
+        }),
+        'EX',
+        45
+      )
+      .catch(() => {});
+  };
+  emitWorkerHeartbeat();
+  setInterval(emitWorkerHeartbeat, 15000);
+
+  startStatusCron();
+}
+
+module.exports = {
+  extractNetworkErrorCode,
+  isPreSendConnectionError,
+  attemptVendorCall,
+  callSupplier,
+  processRechargeJob,
+};

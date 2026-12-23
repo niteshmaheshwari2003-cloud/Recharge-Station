@@ -1,0 +1,99 @@
+import axios from 'axios';
+
+export const API_BASE_URL = 'http://127.0.0.1:5000/api/v1';
+
+const client = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+client.interceptors.request.use((config) => {
+  const token = localStorage.getItem('token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+client.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const reqUrl = String(error?.config?.url || '');
+    const hasToken = Boolean(localStorage.getItem('token'));
+    if (
+      error?.response?.status === 401 &&
+      hasToken &&
+      !reqUrl.includes('/auth/login') &&
+      !reqUrl.includes('/auth/register')
+    ) {
+      window.dispatchEvent(new Event('auth:unauthorized'));
+    }
+    return Promise.reject(error);
+  }
+);
+
+function triggerBlobDownload(blobData, mimeType, fallbackFilename, contentDisposition = '') {
+  const match = String(contentDisposition || '').match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : fallbackFilename;
+
+  const blob = new Blob([blobData], { type: mimeType });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+/**
+ * Download an invoice PDF using the authenticated Axios client and trigger a browser save.
+ */
+export async function downloadInvoicePdf(invoiceId, fallbackFilename = `invoice-${invoiceId}.pdf`) {
+  const response = await client.get(`/invoices/${invoiceId}/download`, {
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'application/pdf',
+    fallbackFilename,
+    response.headers['content-disposition']
+  );
+}
+
+/**
+ * Export filtered admin transactions as CSV using the authenticated Axios client.
+ */
+export async function downloadTransactionsCsv(params = {}) {
+  const response = await client.get('/admin/transactions/export', {
+    params,
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'text/csv;charset=utf-8;',
+    'recharge-report.csv',
+    response.headers['content-disposition']
+  );
+}
+
+/**
+ * Export Profit & ROI analytics report as CSV.
+ */
+export async function downloadProfitRoiCsv(params = {}) {
+  const response = await client.get('/admin/analytics/profit-roi', {
+    params: { ...params, export: 'csv' },
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'text/csv;charset=utf-8;',
+    'profit-roi-report.csv',
+    response.headers['content-disposition']
+  );
+}
+
+export default client;

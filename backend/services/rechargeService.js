@@ -1,0 +1,251 @@
+const crypto = require('crypto');
+const pool = require('../config/db');
+const { rechargeQueue } = require('../config/queue');
+const { checkAndSendLowBalanceAlert } = require('./whatsappService');
+const { acquireDuplicateGuard, releaseDuplicateGuard } = require('./dupGuard');
+
+class RechargeRequestError extends Error {
+  constructor(statusCode, status, message, extra = {}, errorCode = null) {
+    super(message);
+    this.statusCode = statusCode;
+    this.status = status;
+    this.errorCode = errorCode || status;
+    this.extra = extra;
+  }
+}
+
+/**
+ * Shared atomic recharge intake: checks user status, global/operator switches,
+ * 2-minute duplicate guard, optional client_req_id idempotency, atomic wallet debit,
+ * transaction & ledger inserts, and BullMQ enqueue.
+ */
+async function executeRechargeRequest({
+  userId,
+  isUserActive,
+  mobile,
+  operator,
+  circle = null,
+  amount,
+  userReqId = null,
+}) {
+  const cleanMobile = String(mobile || '').trim();
+  const operatorCode = String(operator || '').trim().toUpperCase();
+  const cleanAmount = Math.round(Number(amount) * 100) / 100;
+
+  const dupGuard = await acquireDuplicateGuard({
+    userId,
+    mobile: cleanMobile,
+    operator: operatorCode,
+    amount: cleanAmount,
+  });
+
+  if (!dupGuard.acquired && !dupGuard.fallbackToDb) {
+    throw new RechargeRequestError(
+      409,
+      'DUPLICATE',
+      'Duplicate recharge request within 60 seconds. Please wait or retry after failure.',
+      {},
+      'DUPLICATE_REQUEST'
+    );
+  }
+
+  let conn;
+  let transactionCommitted = false;
+
+  try {
+    if (!isUserActive) {
+      throw new RechargeRequestError(
+        403,
+        'FORBIDDEN',
+        'Your account/recharge access is paused by Admin.',
+        {},
+        'ACCOUNT_PAUSED'
+      );
+    }
+
+    const [globalRows] = await pool.execute(
+      "SELECT setting_value FROM system_settings WHERE setting_key = 'global_recharge_enabled' LIMIT 1"
+    );
+    if (globalRows.length > 0 && String(globalRows[0].setting_value) === '0') {
+      throw new RechargeRequestError(
+        503,
+        'SERVICE_PAUSED',
+        'Recharge service is temporarily paused by Admin.',
+        {},
+        'SERVICE_PAUSED'
+      );
+    }
+
+    const [opRows] = await pool.execute(
+      'SELECT is_enabled FROM operator_switches WHERE operator_code = ? LIMIT 1',
+      [operatorCode]
+    );
+    if (opRows.length > 0 && Number(opRows[0].is_enabled) === 0) {
+      throw new RechargeRequestError(
+        503,
+        'OPERATOR_STOPPED',
+        `${operatorCode} recharge is currently stopped.`,
+        {},
+        'OPERATOR_STOPPED'
+      );
+    }
+
+    const cleanUserReqId =
+      typeof userReqId === 'string' && userReqId.trim() !== '' ? userReqId.trim().slice(0, 64) : null;
+
+    if (cleanUserReqId) {
+      const [existingReqRows] = await pool.execute(
+        `SELECT txn_id, our_txn_id, status
+         FROM transactions
+         WHERE user_id = ? AND user_req_id = ?
+         LIMIT 1`,
+        [userId, cleanUserReqId]
+      );
+      if (existingReqRows.length > 0) {
+        throw new RechargeRequestError(
+          409,
+          'DUPLICATE',
+          `Duplicate client_req_id "${cleanUserReqId}"`,
+          {
+            existing_txn_id: existingReqRows[0].txn_id,
+            our_txn_id: existingReqRows[0].our_txn_id,
+          },
+          'DUPLICATE_REQUEST'
+        );
+      }
+    }
+
+    // MySQL fallback duplicate guard (excludes FAILED so genuine failures can retry immediately)
+    const [dupRows] = await pool.execute(
+      `SELECT txn_id, our_txn_id, status
+       FROM transactions
+       WHERE user_id = ?
+         AND mobile = ?
+         AND operator = ?
+         AND amount = ?
+         AND status IN ('INITIATED', 'ACCEPTED', 'PENDING', 'PROCESSING', 'SUCCESS')
+         AND created_at >= DATE_SUB(NOW(), INTERVAL 60 SECOND)
+       LIMIT 1`,
+      [userId, cleanMobile, operatorCode, cleanAmount]
+    );
+
+    if (dupRows.length > 0) {
+      throw new RechargeRequestError(
+        409,
+        'DUPLICATE',
+        'Duplicate recharge request for the same mobile and amount within 60 seconds',
+        {
+          existing_txn_id: dupRows[0].txn_id,
+          our_txn_id: dupRows[0].our_txn_id,
+        },
+        'DUPLICATE_REQUEST'
+      );
+    }
+
+    const txnId = `TXN${Date.now()}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const ourTxnId = `OUR${Date.now()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const cleanCircle =
+      typeof circle === 'string' && circle.trim() !== '' ? circle.trim().slice(0, 50) : null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    const [updateResult] = await conn.execute(
+      'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND wallet_balance >= ?',
+      [cleanAmount, userId, cleanAmount]
+    );
+
+    if (updateResult.affectedRows === 0) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        402,
+        'FAILED',
+        'Your wallet balance is insufficient for this recharge.',
+        {},
+        'INSUFFICIENT_BALANCE'
+      );
+    }
+
+    const [userRows] = await conn.execute('SELECT wallet_balance FROM users WHERE id = ?', [userId]);
+    const closingBalance = Number(userRows[0].wallet_balance);
+    const openingBalance = Math.round((closingBalance + cleanAmount) * 100) / 100;
+
+    await conn.execute(
+      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, status, req_time, our_txn_id, user_req_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'ACCEPTED', NOW(), ?, ?)`,
+      [txnId, userId, cleanMobile, operatorCode, cleanCircle, cleanAmount, cleanAmount, ourTxnId, cleanUserReqId]
+    );
+
+    await conn.execute(
+      `INSERT INTO wallet_ledger (user_id, txn_id, type, txn_type, amount, opening_balance, closing_balance, remark)
+       VALUES (?, ?, 'DEBIT', 'RECHARGE_DEBIT', ?, ?, ?, ?)`,
+      [
+        userId,
+        txnId,
+        cleanAmount,
+        openingBalance,
+        closingBalance,
+        `Recharge Debit: ${operatorCode} ${cleanMobile}`,
+      ]
+    );
+
+    await conn.commit();
+    transactionCommitted = true;
+
+    await rechargeQueue.add(
+      'process-recharge',
+      {
+        txn_id: txnId,
+        user_id: userId,
+        mobile: cleanMobile,
+        operator: operatorCode,
+        circle: cleanCircle,
+        amount: cleanAmount,
+        our_txn_id: ourTxnId,
+      },
+      { jobId: txnId }
+    );
+
+    try {
+      await checkAndSendLowBalanceAlert(userId);
+    } catch (alertErr) {
+      console.error('[WA-Alert] Error checking low balance:', alertErr.message);
+    }
+
+    return {
+      txn_id: txnId,
+      our_txn_id: ourTxnId,
+      user_req_id: cleanUserReqId,
+      user_id: userId,
+      mobile: cleanMobile,
+      operator: operatorCode,
+      circle: cleanCircle,
+      amount: cleanAmount,
+      closing_balance: closingBalance,
+    };
+  } catch (err) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {
+        // Ignore rollback error if already committed
+      }
+    }
+    if (dupGuard.acquired && !transactionCommitted) {
+      await releaseDuplicateGuard({
+        userId,
+        mobile: cleanMobile,
+        operator: operatorCode,
+        amount: cleanAmount,
+      });
+    }
+    throw err;
+  } finally {
+    if (conn) conn.release();
+  }
+}
+
+module.exports = {
+  RechargeRequestError,
+  executeRechargeRequest,
+};

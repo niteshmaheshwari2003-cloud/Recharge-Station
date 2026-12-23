@@ -1,0 +1,512 @@
+const crypto = require('crypto');
+const express = require('express');
+const pool = require('../config/db');
+const { verifyToken, requireAdmin } = require('../middleware/auth');
+const {
+  RechargeRequestError,
+  executeRechargeRequest,
+} = require('../services/rechargeService');
+
+const router = express.Router();
+
+function sendApiError(res, statusCode, { errorCode, message, txnId = null, extra = {} }) {
+  return res.status(statusCode).json({
+    status: 'FAILED',
+    error_code: errorCode,
+    message,
+    ...(txnId ? { txn_id: txnId } : {}),
+    ...extra,
+  });
+}
+
+function generateSecureApiKey() {
+  return `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+function normalizeIp(rawIp) {
+  const ip = String(rawIp || '').trim();
+  if (!ip) return '';
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim() !== '') {
+    return normalizeIp(forwarded.split(',')[0]);
+  }
+  return normalizeIp(req.ip || req.socket?.remoteAddress || '');
+}
+
+async function ensureUserApiCredential(userId) {
+  const [existing] = await pool.execute(
+    `SELECT ac.*, u.api_key AS legacy_api_key
+     FROM users u
+     LEFT JOIN api_credentials ac ON ac.user_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (existing.length === 0) return null;
+  if (existing[0].id) return existing[0];
+
+  const initialKey = generateSecureApiKey();
+  await pool.execute(
+    `INSERT IGNORE INTO api_credentials (user_id, api_key, is_api_enabled)
+     VALUES (?, ?, 0)`,
+    [userId, initialKey]
+  );
+
+  const [created] = await pool.execute(
+    'SELECT * FROM api_credentials WHERE user_id = ? LIMIT 1',
+    [userId]
+  );
+  return created[0] || null;
+}
+
+/**
+ * Middleware for public B2B developer API endpoints (/ext/*).
+ */
+async function verifyApiKey(req, res, next) {
+  const rawKey =
+    req.headers['x-api-key'] || req.query?.api_key || req.body?.api_key || '';
+  const apiKey = typeof rawKey === 'string' ? rawKey.trim() : '';
+
+  if (!apiKey) {
+    return sendApiError(res, 401, {
+      errorCode: 'API_KEY_MISSING',
+      message: 'API key is required via x-api-key header or api_key parameter.',
+    });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT ac.id AS cred_id, ac.user_id, ac.api_key, ac.whitelisted_ips,
+              ac.callback_url, ac.is_api_enabled,
+              u.id, u.name, u.email, u.role, u.is_active, u.wallet_balance
+       FROM api_credentials ac
+       JOIN users u ON u.id = ac.user_id
+       WHERE ac.api_key = ?
+       LIMIT 1`,
+      [apiKey]
+    );
+
+    if (rows.length === 0) {
+      return sendApiError(res, 401, {
+        errorCode: 'INVALID_API_KEY',
+        message: 'Invalid API key.',
+      });
+    }
+
+    const record = rows[0];
+    if (!record.is_active) {
+      return sendApiError(res, 403, {
+        errorCode: 'ACCOUNT_PAUSED',
+        message: 'Account is paused by Admin.',
+      });
+    }
+
+    if (Number(record.is_api_enabled) !== 1) {
+      return sendApiError(res, 403, {
+        errorCode: 'API_DISABLED',
+        message: 'Developer API access is currently disabled by Admin.',
+      });
+    }
+
+    const whitelistRaw = String(record.whitelisted_ips || '').trim();
+    if (whitelistRaw !== '') {
+      const allowedIps = whitelistRaw
+        .split(',')
+        .map((entry) => normalizeIp(entry))
+        .filter(Boolean);
+      const clientIp = getClientIp(req);
+      const isLocalDev = clientIp === '127.0.0.1' || clientIp === '::1';
+
+      if (allowedIps.length > 0 && !allowedIps.includes(clientIp) && !isLocalDev) {
+        return sendApiError(res, 403, {
+          errorCode: 'IP_NOT_WHITELISTED',
+          message: `Caller IP (${clientIp || 'unknown'}) is not in your whitelisted IPs.`,
+        });
+      }
+    }
+
+    await pool.execute('UPDATE api_credentials SET last_used_at = NOW() WHERE id = ?', [
+      record.cred_id,
+    ]);
+
+    req.apiUser = {
+      id: record.user_id,
+      name: record.name,
+      email: record.email,
+      role: record.role,
+      is_active: Boolean(record.is_active),
+      wallet_balance: Number(record.wallet_balance),
+    };
+    req.apiCredential = {
+      id: record.cred_id,
+      api_key: record.api_key,
+      whitelisted_ips: record.whitelisted_ips,
+      callback_url: record.callback_url,
+      is_api_enabled: Boolean(record.is_api_enabled),
+    };
+
+    return next();
+  } catch (err) {
+    console.error('verifyApiKey error:', err);
+    return sendApiError(res, 500, {
+      errorCode: 'INTERNAL_ERROR',
+      message: 'Internal server error',
+    });
+  }
+}
+
+// ==========================================
+// 1. PUBLIC B2B API ENDPOINTS (/api/v1/ext/*)
+// ==========================================
+router.get('/ext/balance', verifyApiKey, async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      'SELECT wallet_balance FROM users WHERE id = ? LIMIT 1',
+      [req.apiUser.id]
+    );
+    const balance = Math.round(Number(rows[0]?.wallet_balance || 0) * 100) / 100;
+    return res.status(200).json({
+      status: 'SUCCESS',
+      wallet_balance: balance,
+      currency: 'INR',
+    });
+  } catch (err) {
+    console.error('Ext balance error:', err);
+    return sendApiError(res, 500, {
+      errorCode: 'INTERNAL_ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.post('/ext/recharge', verifyApiKey, async (req, res) => {
+  const mobile = typeof req.body?.mobile === 'string' ? req.body.mobile.trim() : '';
+  const operator = typeof req.body?.operator === 'string' ? req.body.operator.trim() : '';
+  const circle =
+    typeof req.body?.circle === 'string' && req.body.circle.trim() !== ''
+      ? req.body.circle.trim()
+      : null;
+  const parsedAmount = Number(req.body?.amount);
+  const amount = Math.round(parsedAmount * 100) / 100;
+  const clientReqId =
+    typeof req.body?.client_req_id === 'string' && req.body.client_req_id.trim() !== ''
+      ? req.body.client_req_id.trim().slice(0, 64)
+      : null;
+
+  if (!mobile || !operator || !Number.isFinite(amount) || amount <= 0) {
+    return sendApiError(res, 400, {
+      errorCode: 'INVALID_PARAMETERS',
+      message: 'Valid mobile, operator, and positive amount are required.',
+    });
+  }
+
+  try {
+    const outcome = await executeRechargeRequest({
+      userId: req.apiUser.id,
+      isUserActive: req.apiUser.is_active,
+      mobile,
+      operator,
+      circle,
+      amount,
+      userReqId: clientReqId,
+    });
+
+    return res.status(202).json({
+      status: 'PENDING',
+      our_txn_id: outcome.our_txn_id,
+      txn_id: outcome.txn_id,
+      client_req_id: outcome.user_req_id,
+      mobile: outcome.mobile,
+      operator: outcome.operator,
+      circle: outcome.circle,
+      amount: outcome.amount,
+      closing_balance: outcome.closing_balance,
+      message: 'Recharge accepted and queued for processing',
+    });
+  } catch (err) {
+    if (err instanceof RechargeRequestError) {
+      return sendApiError(res, err.statusCode, {
+        errorCode: err.errorCode || err.status,
+        message: err.message,
+        txnId: err.extra?.existing_txn_id || err.extra?.our_txn_id || null,
+        extra: err.extra,
+      });
+    }
+    console.error('Ext recharge error:', err);
+    return sendApiError(res, 500, {
+      errorCode: 'INTERNAL_ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/ext/status', verifyApiKey, async (req, res) => {
+  const clientReqId =
+    typeof req.query?.client_req_id === 'string' ? req.query.client_req_id.trim() : '';
+  const ourTxnId =
+    typeof req.query?.our_txn_id === 'string' ? req.query.our_txn_id.trim() : '';
+  const lookup = clientReqId || ourTxnId;
+
+  if (!lookup) {
+    return sendApiError(res, 400, {
+      errorCode: 'MISSING_TXN_IDENTIFIER',
+      message: 'client_req_id or our_txn_id query parameter is required.',
+    });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT txn_id, our_txn_id, user_req_id, mobile, operator, circle, amount,
+              status, op_txn_id, op_ref_id, status_msg, req_time, res_time, updated_at
+       FROM transactions
+       WHERE user_id = ?
+         AND (user_req_id = ? OR our_txn_id = ? OR txn_id = ?)
+       ORDER BY id DESC
+       LIMIT 1`,
+      [req.apiUser.id, lookup, lookup, lookup]
+    );
+
+    if (rows.length === 0) {
+      return sendApiError(res, 404, {
+        errorCode: 'TRANSACTION_NOT_FOUND',
+        message: 'Transaction not found for this account.',
+      });
+    }
+
+    const row = rows[0];
+    const normalizedStatus = row.status === 'ACCEPTED' ? 'PENDING' : row.status;
+
+    return res.status(200).json({
+      status: normalizedStatus,
+      our_txn_id: row.our_txn_id || row.txn_id,
+      txn_id: row.txn_id,
+      client_req_id: row.user_req_id || null,
+      mobile: row.mobile,
+      operator: row.operator,
+      circle: row.circle || null,
+      amount: Number(row.amount),
+      op_txn_id: row.op_txn_id || row.op_ref_id || null,
+      status_msg: row.status_msg || null,
+      req_time: row.req_time,
+      res_time: row.res_time,
+      updated_at: row.updated_at,
+    });
+  } catch (err) {
+    console.error('Ext status error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+// ==========================================
+// 2. RETAILER / API USER MANAGEMENT (/api/v1/retailer/api-settings)
+// ==========================================
+router.get('/retailer/api-settings', verifyToken, async (req, res) => {
+  try {
+    const cred = await ensureUserApiCredential(req.user.id);
+    if (!cred) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+    return res.status(200).json({
+      status: 'OK',
+      settings: {
+        api_key: cred.api_key,
+        whitelisted_ips: cred.whitelisted_ips || '',
+        callback_url: cred.callback_url || '',
+        is_api_enabled: Boolean(cred.is_api_enabled),
+        last_used_at: cred.last_used_at || null,
+        updated_at: cred.updated_at || null,
+      },
+    });
+  } catch (err) {
+    console.error('Get retailer API settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/retailer/api-settings/regenerate', verifyToken, async (req, res) => {
+  try {
+    await ensureUserApiCredential(req.user.id);
+    const nextKey = generateSecureApiKey();
+    await pool.execute('UPDATE api_credentials SET api_key = ? WHERE user_id = ?', [
+      nextKey,
+      req.user.id,
+    ]);
+    const [rows] = await pool.execute(
+      'SELECT api_key, whitelisted_ips, callback_url, is_api_enabled, last_used_at, updated_at FROM api_credentials WHERE user_id = ? LIMIT 1',
+      [req.user.id]
+    );
+    return res.status(200).json({
+      status: 'OK',
+      message: 'API key regenerated successfully. Update your integrations with the new key.',
+      settings: {
+        ...rows[0],
+        whitelisted_ips: rows[0].whitelisted_ips || '',
+        callback_url: rows[0].callback_url || '',
+        is_api_enabled: Boolean(rows[0].is_api_enabled),
+      },
+    });
+  } catch (err) {
+    console.error('Regenerate API key error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/retailer/api-settings', verifyToken, async (req, res) => {
+  const whitelistedIps =
+    typeof req.body?.whitelisted_ips === 'string'
+      ? req.body.whitelisted_ips
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(', ')
+      : null;
+  const callbackUrl =
+    typeof req.body?.callback_url === 'string' ? req.body.callback_url.trim() : '';
+
+  if (callbackUrl && !/^https?:\/\/.+/i.test(callbackUrl)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Callback URL must start with http:// or https://',
+    });
+  }
+
+  try {
+    await ensureUserApiCredential(req.user.id);
+    await pool.execute(
+      `UPDATE api_credentials
+       SET whitelisted_ips = ?, callback_url = ?
+       WHERE user_id = ?`,
+      [whitelistedIps || null, callbackUrl ? callbackUrl.slice(0, 255) : null, req.user.id]
+    );
+    const [rows] = await pool.execute(
+      'SELECT api_key, whitelisted_ips, callback_url, is_api_enabled, last_used_at, updated_at FROM api_credentials WHERE user_id = ? LIMIT 1',
+      [req.user.id]
+    );
+    return res.status(200).json({
+      status: 'OK',
+      message: 'Developer API settings saved successfully.',
+      settings: {
+        ...rows[0],
+        whitelisted_ips: rows[0].whitelisted_ips || '',
+        callback_url: rows[0].callback_url || '',
+        is_api_enabled: Boolean(rows[0].is_api_enabled),
+      },
+    });
+  } catch (err) {
+    console.error('Update retailer API settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+// ==========================================
+// 3. ADMIN API USER CONTROLS (/api/v1/admin/api-users)
+// ==========================================
+router.get('/admin/api-users', verifyToken, requireAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT u.id AS user_id, u.name, u.email, u.role, u.is_active AS is_user_active,
+              u.wallet_balance,
+              ac.id AS cred_id, ac.api_key, ac.whitelisted_ips, ac.callback_url,
+              COALESCE(ac.is_api_enabled, 0) AS is_api_enabled, ac.last_used_at
+       FROM users u
+       LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       WHERE u.role = 'RETAILER'
+       ORDER BY u.id ASC`
+    );
+
+    const apiUsers = rows.map((r) => ({
+      user_id: r.user_id,
+      name: r.name,
+      email: r.email,
+      is_user_active: Boolean(r.is_user_active),
+      wallet_balance: Number(r.wallet_balance),
+      has_credential: Boolean(r.cred_id),
+      api_key_prefix: r.api_key ? `${r.api_key.slice(0, 14)}...` : 'Not Generated',
+      whitelisted_ips: r.whitelisted_ips || '',
+      callback_url: r.callback_url || '',
+      is_api_enabled: Boolean(r.is_api_enabled),
+      last_used_at: r.last_used_at || null,
+    }));
+
+    return res.status(200).json({ status: 'OK', api_users: apiUsers });
+  } catch (err) {
+    console.error('List admin API users error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/admin/api-users/:userId/toggle', verifyToken, requireAdmin, async (req, res) => {
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid userId is required' });
+  }
+
+  try {
+    const cred = await ensureUserApiCredential(userId);
+    if (!cred) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const nextEnabled =
+      req.body?.is_api_enabled !== undefined
+        ? req.body.is_api_enabled
+          ? 1
+          : 0
+        : Number(cred.is_api_enabled) === 1
+        ? 0
+        : 1;
+
+    await pool.execute('UPDATE api_credentials SET is_api_enabled = ? WHERE user_id = ?', [
+      nextEnabled,
+      userId,
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      user_id: userId,
+      is_api_enabled: Boolean(nextEnabled),
+      message: `API access ${nextEnabled ? 'enabled' : 'disabled'} for user #${userId}.`,
+    });
+  } catch (err) {
+    console.error('Toggle admin API user error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/admin/api-users/:userId/reset-key', verifyToken, requireAdmin, async (req, res) => {
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid userId is required' });
+  }
+
+  try {
+    const cred = await ensureUserApiCredential(userId);
+    if (!cred) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const nextKey = generateSecureApiKey();
+    await pool.execute('UPDATE api_credentials SET api_key = ? WHERE user_id = ?', [nextKey, userId]);
+
+    return res.status(200).json({
+      status: 'OK',
+      user_id: userId,
+      api_key_prefix: `${nextKey.slice(0, 14)}...`,
+      message: `Generated a new API key for user #${userId}.`,
+    });
+  } catch (err) {
+    console.error('Reset admin API key error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+module.exports = {
+  router,
+  verifyApiKey,
+  ensureUserApiCredential,
+};

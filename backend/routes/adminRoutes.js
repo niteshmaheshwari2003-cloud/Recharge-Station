@@ -1,0 +1,2153 @@
+const express = require('express');
+const pool = require('../config/db');
+const { rechargeQueue } = require('../config/queue');
+const { verifyToken, requireAdmin } = require('../middleware/auth');
+const {
+  finalizeTransaction,
+  autoResolvePendingComplaints,
+} = require('../services/settlement');
+const { processLateSuccessReDebit } = require('../services/reDebitService');
+const { checkVendorTransactionStatus } = require('../services/statusCheckService');
+
+const router = express.Router();
+
+const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED']);
+
+router.use(verifyToken, requireAdmin);
+
+router.get('/users', async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT id, name, email, role, is_active, two_factor_enabled, email_otp_enabled,
+              wallet_balance, api_key, created_at, updated_at
+       FROM users
+       WHERE role = 'RETAILER'
+       ORDER BY id DESC`
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      users: rows.map((row) => ({
+        ...row,
+        is_active: Boolean(row.is_active),
+        two_factor_enabled: Boolean(row.two_factor_enabled),
+        email_otp_enabled: Boolean(row.email_otp_enabled),
+        wallet_balance: Number(row.wallet_balance),
+      })),
+    });
+  } catch (err) {
+    console.error('Admin list users error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.post('/users/:id/wallet', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  const type = typeof req.body?.type === 'string' ? req.body.type.trim().toUpperCase() : '';
+  const parsedAmount = Number(req.body?.amount);
+  const amount = Math.round(parsedAmount * 100) / 100;
+
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Valid user ID is required',
+    });
+  }
+
+  if ((type !== 'CREDIT' && type !== 'DEBIT') || !Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Valid type (CREDIT or DEBIT) and positive amount are required',
+    });
+  }
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    const [userRows] = await conn.execute(
+      'SELECT id, wallet_balance FROM users WHERE id = ? FOR UPDATE',
+      [targetUserId]
+    );
+    if (userRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'User not found',
+      });
+    }
+
+    const openingBalance = Number(userRows[0].wallet_balance);
+
+    if (type === 'CREDIT') {
+      await conn.execute(
+        'UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?',
+        [amount, targetUserId]
+      );
+    } else {
+      const [deductResult] = await conn.execute(
+        'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND wallet_balance >= ?',
+        [amount, targetUserId, amount]
+      );
+      if (deductResult.affectedRows === 0) {
+        await conn.rollback();
+        return res.status(400).json({
+          status: 'FAILED',
+          message: 'Insufficient wallet balance for debit',
+        });
+      }
+    }
+
+    const [updatedRows] = await conn.execute(
+      'SELECT wallet_balance FROM users WHERE id = ?',
+      [targetUserId]
+    );
+    const closingBalance = Number(updatedRows[0].wallet_balance);
+
+    const adminTxnType = type === 'CREDIT' ? 'CREDIT_GIVEN' : 'RECHARGE_DEBIT';
+    await conn.execute(
+      `INSERT INTO wallet_ledger (user_id, txn_id, type, txn_type, amount, opening_balance, closing_balance, remark)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`,
+      [
+        targetUserId,
+        type,
+        adminTxnType,
+        amount,
+        openingBalance,
+        closingBalance,
+        type === 'CREDIT' ? 'Admin Credit / Udhaar Given' : 'Admin Manual Wallet Debit',
+      ]
+    );
+
+    await conn.commit();
+
+    return res.status(200).json({
+      status: 'OK',
+      user_id: targetUserId,
+      type,
+      amount,
+      opening_balance: openingBalance,
+      closing_balance: closingBalance,
+    });
+  } catch (err) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {
+        // Ignore rollback errors
+      }
+    }
+    console.error('Admin wallet update error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  } finally {
+    if (conn) {
+      conn.release();
+    }
+  }
+});
+
+router.post('/transactions/:id/manual-action', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const action = typeof req.body?.action === 'string' ? req.body.action.trim().toUpperCase() : '';
+  const opTxnId =
+    typeof req.body?.op_txn_id === 'string' && req.body.op_txn_id.trim() !== ''
+      ? req.body.op_txn_id.trim().slice(0, 64)
+      : null;
+  const adminRemark =
+    typeof req.body?.admin_remark === 'string' && req.body.admin_remark.trim() !== ''
+      ? req.body.admin_remark.trim().slice(0, 500)
+      : null;
+
+  const validActions = new Set(['FORCE_SUCCESS', 'FORCE_FAIL_REFUND', 'LATE_SUCCESS_REDEBIT']);
+  if (!rawIdentifier || !validActions.has(action)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message:
+        'Valid transaction ID and action (FORCE_SUCCESS, FORCE_FAIL_REFUND, or LATE_SUCCESS_REDEBIT) are required',
+    });
+  }
+
+  if ((action === 'FORCE_SUCCESS' || action === 'LATE_SUCCESS_REDEBIT') && !opTxnId) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: `op_txn_id is required for ${action}`,
+    });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+  const updatedBy = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT * FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT * FROM transactions WHERE txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'Transaction not found',
+      });
+    }
+
+    const txn = txnRows[0];
+
+    if (action === 'LATE_SUCCESS_REDEBIT') {
+      const note = adminRemark
+        ? `Manual Late Success Re-Debit by ${updatedBy}: ${adminRemark}`
+        : `Manual Late Success Re-Debit confirmed by ${updatedBy}`;
+      const reDebitResult = await processLateSuccessReDebit(txn.txn_id, opTxnId, note, {
+        updatedBy,
+      });
+
+      if (!reDebitResult.re_debited) {
+        const message =
+          reDebitResult.reason === 'ALREADY_REDEBITED' ||
+          reDebitResult.reason === 'ALREADY_REDEBITED_LEDGER'
+            ? 'Transaction was already re-debited; prevented duplicate re-debit.'
+            : `Cannot run LATE_SUCCESS_REDEBIT on a transaction in ${reDebitResult.current_status || txn.status} state (expected FAILED).`;
+        return res.status(409).json({
+          status: 'CONFLICT',
+          message,
+        });
+      }
+
+      const [updatedRows] = await pool.execute(
+        `SELECT t.*, u.name AS user_name, v.name AS vendor_name,
+                (SELECT COUNT(*) FROM transaction_attempts ta WHERE ta.transaction_id = t.id) AS attempts_count
+         FROM transactions t
+         JOIN users u ON u.id = t.user_id
+         LEFT JOIN vendors v ON v.id = t.vendor_id
+         WHERE t.txn_id = ?`,
+        [txn.txn_id]
+      );
+
+      return res.status(200).json({
+        status: 'OK',
+        re_debited: true,
+        wallet_before: reDebitResult.wallet_before,
+        wallet_after: reDebitResult.wallet_after,
+        is_negative_balance: reDebitResult.is_negative_balance,
+        resolved_complaints: reDebitResult.resolved_complaints || 0,
+        transaction: {
+          ...updatedRows[0],
+          amount: Number(updatedRows[0].amount),
+          resend_count: Number(updatedRows[0].resend_count || 0),
+        },
+      });
+    }
+
+    const targetStatus = action === 'FORCE_SUCCESS' ? 'SUCCESS' : 'FAILED';
+
+    if (txn.status === 'FAILED' && action === 'FORCE_FAIL_REFUND') {
+      const resolved = await autoResolvePendingComplaints(
+        txn.txn_id,
+        'FAILED',
+        txn.op_txn_id || txn.op_ref_id,
+        'manual',
+        pool,
+        adminRemark
+      );
+      return res.status(200).json({
+        status: 'OK',
+        already_finalized: true,
+        refunded: false,
+        resolved_complaints: resolved,
+        message: 'Transaction was already FAILED; prevented duplicate refund.',
+      });
+    }
+
+    if (txn.status === 'SUCCESS' && action === 'FORCE_SUCCESS') {
+      await pool.execute(
+        `UPDATE transactions
+         SET op_txn_id = COALESCE(?, op_txn_id),
+             op_ref_id = COALESCE(?, op_ref_id),
+             updated_by = ?,
+             status_msg = CONCAT(COALESCE(status_msg, ''), ?)
+         WHERE txn_id = ?`,
+        [opTxnId, opTxnId, updatedBy, `|manual-FORCE_SUCCESS-by=${updatedBy}`, txn.txn_id]
+      );
+      const resolved = await autoResolvePendingComplaints(
+        txn.txn_id,
+        'SUCCESS',
+        opTxnId,
+        'manual',
+        pool,
+        adminRemark
+      );
+      return res.status(200).json({
+        status: 'OK',
+        already_finalized: true,
+        refunded: false,
+        resolved_complaints: resolved,
+      });
+    }
+
+    const allowedStatuses =
+      action === 'FORCE_FAIL_REFUND'
+        ? ['PENDING', 'ACCEPTED', 'SUCCESS']
+        : ['PENDING', 'ACCEPTED'];
+
+    if (!allowedStatuses.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Cannot run ${action} on a transaction already in ${txn.status} state`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      targetStatus,
+      opTxnId,
+      allowedStatuses,
+      null,
+      {
+        setResTime: true,
+        updatedBy,
+        opTxnId,
+        statusMsg: `|manual-${action}-by=${updatedBy}${opTxnId ? ` ref=${opTxnId}` : ''}`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: adminRemark,
+      }
+    );
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      refunded: result.refunded,
+      resolved_complaints: result.resolved_complaints || 0,
+      transaction: {
+        ...updatedRows[0],
+        amount: Number(updatedRows[0].amount),
+        resend_count: Number(updatedRows[0].resend_count || 0),
+      },
+    });
+  } catch (err) {
+    console.error('Manual transaction action error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function buildTransactionsFilter(query) {
+  const conditions = [];
+  const params = [];
+
+  const statusFilter =
+    typeof query.status === 'string' && query.status.trim() !== ''
+      ? query.status.trim().toUpperCase()
+      : null;
+  if (statusFilter && statusFilter !== 'ALL') {
+    if (!VALID_TXN_STATUSES.has(statusFilter)) {
+      return { error: 'Invalid status filter; expected ACCEPTED, PENDING, SUCCESS, or FAILED' };
+    }
+    conditions.push('t.status = ?');
+    params.push(statusFilter);
+  }
+
+  const mobile = typeof query.mobile === 'string' ? query.mobile.trim() : '';
+  if (mobile) {
+    conditions.push('t.mobile LIKE ?');
+    params.push(`%${mobile}%`);
+  }
+
+  const operator =
+    typeof query.operator === 'string' && query.operator.trim() !== ''
+      ? query.operator.trim().toUpperCase()
+      : '';
+  if (operator && operator !== 'ALL') {
+    conditions.push('t.operator = ?');
+    params.push(operator);
+  }
+
+  const circle =
+    typeof query.circle === 'string' && query.circle.trim() !== ''
+      ? query.circle.trim()
+      : '';
+  if (circle && circle.toUpperCase() !== 'ALL') {
+    conditions.push('t.circle = ?');
+    params.push(circle);
+  }
+
+  const txnId = typeof query.txn_id === 'string' ? query.txn_id.trim() : '';
+  if (txnId) {
+    conditions.push('t.txn_id LIKE ?');
+    params.push(`%${txnId}%`);
+  }
+
+  const opRefId = typeof query.op_ref_id === 'string' ? query.op_ref_id.trim() : '';
+  if (opRefId) {
+    conditions.push('(t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)');
+    params.push(`%${opRefId}%`, `%${opRefId}%`);
+  }
+
+  const search = typeof query.search === 'string' ? query.search.trim() : '';
+  const searchBy =
+    typeof query.search_by === 'string' && query.search_by.trim() !== ''
+      ? query.search_by.trim().toUpperCase()
+      : 'ALL';
+  if (search) {
+    if (searchBy === 'MOBILE') {
+      conditions.push('t.mobile LIKE ?');
+      params.push(`%${search}%`);
+    } else if (searchBy === 'TXN_ID') {
+      conditions.push('(t.txn_id LIKE ? OR t.our_txn_id LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    } else if (searchBy === 'VENDOR_TXN_ID') {
+      conditions.push('t.vendor_txn_id LIKE ?');
+      params.push(`%${search}%`);
+    } else if (searchBy === 'OP_TXN_ID') {
+      conditions.push('(t.op_txn_id LIKE ? OR t.op_ref_id LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    } else if (searchBy === 'USER_REQ_ID') {
+      conditions.push('t.user_req_id LIKE ?');
+      params.push(`%${search}%`);
+    } else if (searchBy === 'REC_ID') {
+      const recNum = Number(search);
+      if (Number.isInteger(recNum) && recNum > 0) {
+        conditions.push('t.id = ?');
+        params.push(recNum);
+      } else {
+        conditions.push('1 = 0');
+      }
+    } else {
+      conditions.push(
+        '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.vendor_txn_id LIKE ? OR t.op_txn_id LIKE ? OR t.op_ref_id LIKE ? OR t.user_req_id LIKE ? OR CAST(t.id AS CHAR) = ?)'
+      );
+      params.push(
+        `%${search}%`,
+        `%${search}%`,
+        `%${search}%`,
+        `%${search}%`,
+        `%${search}%`,
+        `%${search}%`,
+        `%${search}%`,
+        search
+      );
+    }
+  }
+
+  const refundFilter =
+    typeof query.refund_filter === 'string' && query.refund_filter.trim() !== ''
+      ? query.refund_filter.trim().toUpperCase()
+      : '';
+  if (refundFilter === 'REDEBITED') {
+    conditions.push('EXISTS (SELECT 1 FROM redebit_logs r WHERE r.transaction_id = t.id)');
+  } else if (refundFilter === 'REFUNDED') {
+    conditions.push("t.status = 'FAILED'");
+  }
+
+  if (query.user_id !== undefined && String(query.user_id).trim() !== '') {
+    const userId = Number(query.user_id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return { error: 'Invalid user_id filter' };
+    }
+    conditions.push('t.user_id = ?');
+    params.push(userId);
+  }
+
+  if (query.vendor_id !== undefined && String(query.vendor_id).trim() !== '') {
+    const vendorId = Number(query.vendor_id);
+    if (!Number.isInteger(vendorId) || vendorId <= 0) {
+      return { error: 'Invalid vendor_id filter' };
+    }
+    conditions.push('t.vendor_id = ?');
+    params.push(vendorId);
+  }
+
+  const dateFrom = typeof query.date_from === 'string' ? query.date_from.trim() : '';
+  const dateTo = typeof query.date_to === 'string' ? query.date_to.trim() : '';
+  if ((dateFrom && !DATE_PATTERN.test(dateFrom)) || (dateTo && !DATE_PATTERN.test(dateTo))) {
+    return { error: 'date_from and date_to must be in YYYY-MM-DD format' };
+  }
+  if (dateFrom) {
+    conditions.push('t.created_at >= ?');
+    params.push(`${dateFrom} 00:00:00`);
+  }
+  if (dateTo) {
+    conditions.push('t.created_at < DATE_ADD(?, INTERVAL 1 DAY)');
+    params.push(`${dateTo} 00:00:00`);
+  }
+
+  return {
+    whereClause: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
+    params,
+  };
+}
+
+const istExportFormatter = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: true,
+});
+
+function formatExportDateTime(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return istExportFormatter.format(d);
+}
+
+function escapeCsvCell(value) {
+  if (value === null || value === undefined) return '';
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+router.get('/transactions', async (req, res) => {
+  const filter = buildTransactionsFilter(req.query);
+  if (filter.error) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: filter.error,
+    });
+  }
+
+  const rawPage = Number(req.query.page);
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 25;
+  const offset = (page - 1) * limit;
+
+  try {
+    const [countRows] = await pool.query(
+      `SELECT COUNT(*) AS total
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       ${filter.whereClause}`,
+      filter.params
+    );
+    const total = Number(countRows[0]?.total || 0);
+
+    const [rows] = await pool.query(
+      `SELECT t.id, t.txn_id, t.user_id, u.name AS user_name, u.email AS user_email,
+              t.vendor_id, v.name AS vendor_name,
+              t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id,
+              t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
+              t.op_txn_id, t.user_req_id, t.resend_count, t.resend_time, t.resend_by,
+              t.updated_by, t.created_at, t.updated_at,
+              t.vendor_margin_percent, t.vendor_margin_amount,
+              t.retailer_comm_percent, t.retailer_comm_amount, t.net_profit_amount,
+              t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
+              r.id AS redebit_log_id, r.op_txn_id AS redebit_op_txn_id,
+              r.wallet_before AS redebit_wallet_before, r.wallet_after AS redebit_wallet_after,
+              r.note AS redebit_note, r.created_at AS redebit_at,
+              (SELECT COUNT(*) FROM transaction_attempts ta WHERE ta.transaction_id = t.id) AS attempts_count
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       LEFT JOIN redebit_logs r ON r.transaction_id = t.id
+       ${filter.whereClause}
+       ORDER BY t.created_at DESC
+       LIMIT ? OFFSET ?`,
+      [...filter.params, limit, offset]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      total,
+      page,
+      limit,
+      transactions: rows.map((row) => {
+        const amt = Number(row.amount);
+        const userComm = Number(row.user_comm ?? row.retailer_comm_amount ?? 0);
+        const vendorComm = Number(row.vendor_comm ?? row.vendor_margin_amount ?? 0);
+        const profit = Number(row.admin_profit ?? row.net_profit_amount ?? 0);
+        const netDebit = Number(
+          row.net_debit ?? (row.status === 'FAILED' ? 0 : Math.max(0, amt - userComm))
+        );
+        return {
+          ...row,
+          amount: amt,
+          user_comm: userComm,
+          vendor_comm: vendorComm,
+          net_debit: netDebit,
+          admin_profit: profit,
+          vendor_margin_percent: Number(row.vendor_margin_percent || 0),
+          vendor_margin_amount: Number(row.vendor_margin_amount || vendorComm),
+          retailer_comm_percent: Number(row.retailer_comm_percent || 0),
+          retailer_comm_amount: Number(row.retailer_comm_amount || userComm),
+          net_profit_amount: Number(row.net_profit_amount || profit),
+          resend_count: Number(row.resend_count || 0),
+          attempts_count: Number(row.attempts_count || 0),
+        };
+      }),
+    });
+  } catch (err) {
+    console.error('Admin list transactions error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/transactions/:id/attempts', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? `SELECT t.id, t.txn_id, t.our_txn_id, t.mobile, t.operator, t.circle, t.amount, t.status, t.status_msg
+           FROM transactions t WHERE t.id = ? OR t.txn_id = ? LIMIT 1`
+        : `SELECT t.id, t.txn_id, t.our_txn_id, t.mobile, t.operator, t.circle, t.amount, t.status, t.status_msg
+           FROM transactions t WHERE t.txn_id = ? OR t.our_txn_id = ? LIMIT 1`,
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier, rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const [attemptRows] = await pool.execute(
+      `SELECT id, transaction_id, our_txn_id, priority_order, vendor_id, vendor_name,
+              vendor_txn_id, op_txn_id, status, response_msg, req_time, res_time
+       FROM transaction_attempts
+       WHERE transaction_id = ?
+       ORDER BY priority_order ASC, id ASC`,
+      [txn.id]
+    );
+
+    const attempts = attemptRows.map((a) => ({
+      ...a,
+      priority_order: Number(a.priority_order),
+      duration_ms:
+        a.req_time && a.res_time
+          ? Math.max(0, new Date(a.res_time).getTime() - new Date(a.req_time).getTime())
+          : null,
+    }));
+
+    return res.status(200).json({
+      status: 'OK',
+      transaction: {
+        ...txn,
+        amount: Number(txn.amount),
+      },
+      attempts,
+    });
+  } catch (err) {
+    console.error('Get transaction attempts error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+const MAX_BULK_TXN_IDS = 200;
+const BULK_ELIGIBLE_STATUSES = ['PENDING', 'ACCEPTED', 'PROCESSING'];
+const BULK_ELIGIBLE_SET = new Set(BULK_ELIGIBLE_STATUSES);
+
+function parseBulkTxnIds(rawIds) {
+  if (!Array.isArray(rawIds)) {
+    return { error: 'txnIds must be a non-empty array' };
+  }
+  const seen = new Set();
+  const uniqueIds = [];
+  for (const item of rawIds) {
+    if (item === null || item === undefined) continue;
+    const str = String(item).trim();
+    if (!str || seen.has(str)) continue;
+    seen.add(str);
+    uniqueIds.push(str);
+  }
+  if (uniqueIds.length === 0) {
+    return { error: 'Select at least one transaction' };
+  }
+  if (uniqueIds.length > MAX_BULK_TXN_IDS) {
+    return { error: `Maximum ${MAX_BULK_TXN_IDS} transactions allowed per batch` };
+  }
+  return { uniqueIds };
+}
+
+async function fetchTransactionsByIdentifiers(uniqueIds) {
+  const numericIds = [];
+  const stringIds = [];
+  for (const val of uniqueIds) {
+    if (/^\d+$/.test(val)) {
+      numericIds.push(Number(val));
+    }
+    stringIds.push(val);
+  }
+
+  const conditions = [];
+  const params = [];
+  if (numericIds.length > 0) {
+    conditions.push(`id IN (${numericIds.map(() => '?').join(', ')})`);
+    params.push(...numericIds);
+  }
+  if (stringIds.length > 0) {
+    conditions.push(`txn_id IN (${stringIds.map(() => '?').join(', ')})`);
+    params.push(...stringIds);
+  }
+
+  if (conditions.length === 0) return [];
+
+  const [rows] = await pool.execute(
+    `SELECT * FROM transactions WHERE ${conditions.join(' OR ')} ORDER BY id DESC`,
+    params
+  );
+  return rows;
+}
+
+async function runWithConcurrency(items, concurrencyLimit, workerFn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  async function workerLoop() {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await workerFn(items[idx], idx);
+    }
+  }
+
+  const workerCount = Math.min(concurrencyLimit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+  return results;
+}
+
+router.post('/transactions/bulk-auto-check', async (req, res) => {
+  const { uniqueIds, error } = parseBulkTxnIds(req.body?.txnIds);
+  if (error) {
+    return res.status(400).json({ status: 'ERROR', message: error });
+  }
+
+  try {
+    const matchedRows = await fetchTransactionsByIdentifiers(uniqueIds);
+    const eligibleRows = matchedRows.filter((txn) => BULK_ELIGIBLE_SET.has(txn.status));
+    const skippedCount = Math.max(0, uniqueIds.length - eligibleRows.length);
+
+    let successCount = 0;
+    let failedCount = 0;
+    let stillPendingCount = 0;
+
+    const results = await runWithConcurrency(eligibleRows, 5, async (txn) => {
+      try {
+        const outcome = await checkVendorTransactionStatus(txn, { source: 'bulk-auto-check' });
+        if (outcome.status === 'SUCCESS') {
+          successCount += 1;
+        } else if (outcome.status === 'FAILED') {
+          failedCount += 1;
+        } else {
+          stillPendingCount += 1;
+        }
+        return {
+          id: txn.id,
+          txn_id: txn.txn_id,
+          previousStatus: txn.status,
+          newStatus: outcome.status,
+          op_txn_id: outcome.op_txn_id || null,
+          message: outcome.raw_message || null,
+        };
+      } catch (err) {
+        stillPendingCount += 1;
+        return {
+          id: txn.id,
+          txn_id: txn.txn_id,
+          previousStatus: txn.status,
+          newStatus: txn.status,
+          error: err.message || 'Status check failed',
+        };
+      }
+    });
+
+    return res.status(200).json({
+      status: 'OK',
+      total: uniqueIds.length,
+      checkedCount: eligibleRows.length,
+      skippedCount,
+      successCount,
+      failedCount,
+      stillPendingCount,
+      results,
+    });
+  } catch (err) {
+    console.error('Bulk auto-check error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/transactions/bulk-resend', async (req, res) => {
+  const { uniqueIds, error } = parseBulkTxnIds(req.body?.txnIds);
+  if (error) {
+    return res.status(400).json({ status: 'ERROR', message: error });
+  }
+
+  const rawTargetVendorId = req.body?.targetVendorId;
+  const hasTargetVendor =
+    rawTargetVendorId !== undefined && rawTargetVendorId !== null && String(rawTargetVendorId).trim() !== '';
+  const targetVendorId = hasTargetVendor ? Number(rawTargetVendorId) : null;
+
+  if (hasTargetVendor && (!Number.isInteger(targetVendorId) || targetVendorId <= 0)) {
+    return res.status(400).json({ status: 'ERROR', message: 'Invalid targetVendorId' });
+  }
+
+  const resendBy = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    let explicitVendor = null;
+    if (hasTargetVendor) {
+      const [vRows] = await pool.execute(
+        'SELECT id, name FROM vendors WHERE id = ? AND is_active = 1 LIMIT 1',
+        [targetVendorId]
+      );
+      if (vRows.length === 0) {
+        return res.status(400).json({
+          status: 'ERROR',
+          message: 'Selected target vendor not found or is inactive',
+        });
+      }
+      explicitVendor = vRows[0];
+    }
+
+    const [activeVendors] = await pool.execute(
+      'SELECT id, name, priority FROM vendors WHERE is_active = 1 ORDER BY priority ASC, id ASC'
+    );
+
+    const matchedRows = await fetchTransactionsByIdentifiers(uniqueIds);
+    let queuedCount = 0;
+    let skippedCount = Math.max(0, uniqueIds.length - matchedRows.length);
+
+    for (const candidate of matchedRows) {
+      const conn = await pool.getConnection();
+      let queuedJob = null;
+
+      try {
+        await conn.beginTransaction();
+
+        const [lockedRows] = await conn.execute(
+          'SELECT * FROM transactions WHERE id = ? LIMIT 1 FOR UPDATE',
+          [candidate.id]
+        );
+        if (lockedRows.length === 0 || !BULK_ELIGIBLE_SET.has(lockedRows[0].status)) {
+          await conn.rollback();
+          skippedCount += 1;
+          continue;
+        }
+
+        const txn = lockedRows[0];
+        const chosenVendor =
+          explicitVendor ||
+          activeVendors.find((v) => Number(v.id) !== Number(txn.vendor_id)) ||
+          activeVendors[0] ||
+          null;
+
+        const nextResendCount = Number(txn.resend_count || 0) + 1;
+        const traceMsg = `|bulk-resend#${nextResendCount}${
+          chosenVendor ? `->${chosenVendor.name}` : ''
+        }-by=${resendBy}`;
+
+        await conn.execute(
+          `UPDATE transactions
+           SET status = 'PENDING',
+               resend_count = ?,
+               resend_time = NOW(),
+               resend_by = ?,
+               status_msg = CONCAT(COALESCE(status_msg, ''), ?)
+           WHERE txn_id = ?`,
+          [nextResendCount, resendBy, traceMsg, txn.txn_id]
+        );
+
+        const [maxOrderRows] = await conn.execute(
+          'SELECT COALESCE(MAX(priority_order), 0) AS max_order FROM transaction_attempts WHERE transaction_id = ?',
+          [txn.id]
+        );
+        const nextOrder = Number(maxOrderRows[0]?.max_order || 0) + 1;
+        const attemptMsg = `Bulk resend #${nextResendCount} queued by ${resendBy}${
+          chosenVendor ? ` -> ${chosenVendor.name}` : ''
+        }`;
+
+        await conn.execute(
+          `INSERT INTO transaction_attempts
+             (transaction_id, our_txn_id, priority_order, vendor_id, vendor_name, status, response_msg, req_time)
+           VALUES (?, ?, ?, ?, ?, 'INITIATED', ?, NOW())`,
+          [
+            txn.id,
+            txn.our_txn_id || null,
+            nextOrder,
+            chosenVendor ? chosenVendor.id : null,
+            chosenVendor ? chosenVendor.name : 'Auto Routing',
+            attemptMsg.slice(0, 1000),
+          ]
+        );
+
+        await conn.commit();
+
+        queuedJob = {
+          txn_id: txn.txn_id,
+          user_id: txn.user_id,
+          mobile: txn.mobile,
+          operator: txn.operator,
+          circle: txn.circle,
+          amount: Number(txn.amount),
+          our_txn_id: txn.our_txn_id,
+          ...(chosenVendor ? { target_vendor_id: chosenVendor.id } : {}),
+          jobId: `${txn.txn_id}-bulk-resend-${nextResendCount}`,
+        };
+      } catch (innerErr) {
+        try {
+          await conn.rollback();
+        } catch (_) {
+          // Ignore rollback error
+        }
+        throw innerErr;
+      } finally {
+        conn.release();
+      }
+
+      if (queuedJob) {
+        const { jobId, ...payload } = queuedJob;
+        await rechargeQueue.add('process-recharge', payload, { jobId });
+        queuedCount += 1;
+      }
+    }
+
+    return res.status(200).json({
+      status: 'OK',
+      total: uniqueIds.length,
+      queuedCount,
+      skippedCount,
+      targetVendorId: explicitVendor ? explicitVendor.id : null,
+    });
+  } catch (err) {
+    console.error('Bulk resend error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/transactions/bulk-force-fail', async (req, res) => {
+  const { uniqueIds, error } = parseBulkTxnIds(req.body?.txnIds);
+  if (error) {
+    return res.status(400).json({ status: 'ERROR', message: error });
+  }
+
+  const cleanRemark =
+    typeof req.body?.remark === 'string' ? req.body.remark.trim().slice(0, 400) : '';
+  if (!cleanRemark) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Remark is required for bulk force fail & refund',
+    });
+  }
+
+  const adminLabel = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const matchedRows = await fetchTransactionsByIdentifiers(uniqueIds);
+    let refundedCount = 0;
+    let skippedCount = Math.max(0, uniqueIds.length - matchedRows.length);
+    let totalRefundAmount = 0;
+
+    for (const candidate of matchedRows) {
+      if (!BULK_ELIGIBLE_SET.has(candidate.status)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const result = await finalizeTransaction(
+        candidate.txn_id,
+        'FAILED',
+        candidate.op_ref_id || candidate.op_txn_id || null,
+        BULK_ELIGIBLE_STATUSES,
+        candidate.vendor_id ?? null,
+        {
+          setResTime: true,
+          updatedBy: adminLabel,
+          statusMsg: `|BULK_FORCE_FAIL by ${adminLabel}: ${cleanRemark}`,
+          autoResolveComplaintsSource: 'manual',
+          customComplaintRemark: `Force FAILED & Refunded by ${adminLabel}: ${cleanRemark}`,
+        }
+      );
+
+      if (result?.updated) {
+        refundedCount += 1;
+        totalRefundAmount += Number(candidate.amount || 0);
+      } else {
+        skippedCount += 1;
+      }
+    }
+
+    return res.status(200).json({
+      status: 'OK',
+      total: uniqueIds.length,
+      refundedCount,
+      skippedCount,
+      totalRefundAmount: Math.round(totalRefundAmount * 100) / 100,
+    });
+  } catch (err) {
+    console.error('Bulk force-fail error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/transactions/:id/auto-check', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT * FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT * FROM transactions WHERE txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier]
+    );
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const outcome = await checkVendorTransactionStatus(txn, { source: 'admin' });
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      outcome,
+      transaction: {
+        ...updatedRows[0],
+        amount: Number(updatedRows[0].amount),
+        resend_count: Number(updatedRows[0].resend_count || 0),
+      },
+    });
+  } catch (err) {
+    console.error('Admin transaction auto-check error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/transactions/:id/resend', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  if (!rawIdentifier) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Transaction ID is required',
+    });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+  const resendBy = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  let conn;
+  try {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    const [rows] = await conn.execute(
+      isNumeric
+        ? 'SELECT * FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1 FOR UPDATE'
+        : 'SELECT * FROM transactions WHERE txn_id = ? LIMIT 1 FOR UPDATE',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier]
+    );
+
+    if (rows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'Transaction not found',
+      });
+    }
+
+    const txn = rows[0];
+    if (txn.status !== 'PENDING' && txn.status !== 'ACCEPTED') {
+      await conn.rollback();
+      return res.status(400).json({
+        status: 'ERROR',
+        message: `Cannot resend transaction with status ${txn.status}; only PENDING or ACCEPTED transactions can be resent`,
+      });
+    }
+
+    const nextResendCount = Number(txn.resend_count || 0) + 1;
+    const traceMsg = `|resend#${nextResendCount}-by=${resendBy}`;
+
+    await conn.execute(
+      `UPDATE transactions
+       SET status = 'PENDING',
+           resend_count = ?,
+           resend_time = NOW(),
+           resend_by = ?,
+           status_msg = CONCAT(COALESCE(status_msg, ''), ?)
+       WHERE txn_id = ?`,
+      [nextResendCount, resendBy, traceMsg, txn.txn_id]
+    );
+
+    await conn.commit();
+
+    await rechargeQueue.add(
+      'process-recharge',
+      {
+        txn_id: txn.txn_id,
+        user_id: txn.user_id,
+        mobile: txn.mobile,
+        operator: txn.operator,
+        circle: txn.circle,
+        amount: Number(txn.amount),
+        our_txn_id: txn.our_txn_id,
+      },
+      { jobId: `${txn.txn_id}-resend-${nextResendCount}` }
+    );
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      transaction: {
+        ...updatedRows[0],
+        amount: Number(updatedRows[0].amount),
+        resend_count: Number(updatedRows[0].resend_count || 0),
+      },
+    });
+  } catch (err) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {
+        // Ignore rollback errors
+      }
+    }
+    console.error('Resend transaction error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  } finally {
+    if (conn) {
+      conn.release();
+    }
+  }
+});
+
+router.post('/transactions/:id/manual-action', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const action = typeof req.body?.action === 'string' ? req.body.action.trim().toUpperCase() : '';
+  const opTxnId =
+    typeof req.body?.op_txn_id === 'string' && req.body.op_txn_id.trim() !== ''
+      ? req.body.op_txn_id.trim().slice(0, 64)
+      : null;
+  const adminRemark =
+    typeof req.body?.admin_remark === 'string' && req.body.admin_remark.trim() !== ''
+      ? req.body.admin_remark.trim().slice(0, 500)
+      : null;
+
+  const validActions = new Set(['FORCE_SUCCESS', 'FORCE_FAIL_REFUND', 'LATE_SUCCESS_REDEBIT']);
+  if (!rawIdentifier || !validActions.has(action)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message:
+        'Valid transaction ID and action (FORCE_SUCCESS, FORCE_FAIL_REFUND, or LATE_SUCCESS_REDEBIT) are required',
+    });
+  }
+
+  if ((action === 'FORCE_SUCCESS' || action === 'LATE_SUCCESS_REDEBIT') && !opTxnId) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: `op_txn_id is required for ${action}`,
+    });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+  const updatedBy = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT * FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT * FROM transactions WHERE txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'Transaction not found',
+      });
+    }
+
+    const txn = txnRows[0];
+
+    if (action === 'LATE_SUCCESS_REDEBIT') {
+      const note = adminRemark
+        ? `Manual Late Success Re-Debit by ${updatedBy}: ${adminRemark}`
+        : `Manual Late Success Re-Debit confirmed by ${updatedBy}`;
+      const reDebitResult = await processLateSuccessReDebit(txn.txn_id, opTxnId, note, {
+        updatedBy,
+      });
+
+      if (!reDebitResult.re_debited) {
+        const message =
+          reDebitResult.reason === 'ALREADY_REDEBITED' ||
+          reDebitResult.reason === 'ALREADY_REDEBITED_LEDGER'
+            ? 'Transaction was already re-debited; prevented duplicate re-debit.'
+            : `Cannot run LATE_SUCCESS_REDEBIT on a transaction in ${reDebitResult.current_status || txn.status} state (expected FAILED).`;
+        return res.status(409).json({
+          status: 'CONFLICT',
+          message,
+        });
+      }
+
+      const [updatedRows] = await pool.execute(
+        `SELECT t.*, u.name AS user_name, v.name AS vendor_name,
+                (SELECT COUNT(*) FROM transaction_attempts ta WHERE ta.transaction_id = t.id) AS attempts_count
+         FROM transactions t
+         JOIN users u ON u.id = t.user_id
+         LEFT JOIN vendors v ON v.id = t.vendor_id
+         WHERE t.txn_id = ?`,
+        [txn.txn_id]
+      );
+
+      return res.status(200).json({
+        status: 'OK',
+        re_debited: true,
+        wallet_before: reDebitResult.wallet_before,
+        wallet_after: reDebitResult.wallet_after,
+        is_negative_balance: reDebitResult.is_negative_balance,
+        resolved_complaints: reDebitResult.resolved_complaints || 0,
+        transaction: {
+          ...updatedRows[0],
+          amount: Number(updatedRows[0].amount),
+          resend_count: Number(updatedRows[0].resend_count || 0),
+        },
+      });
+    }
+
+    const targetStatus = action === 'FORCE_SUCCESS' ? 'SUCCESS' : 'FAILED';
+
+    if (txn.status === 'FAILED' && action === 'FORCE_FAIL_REFUND') {
+      const resolved = await autoResolvePendingComplaints(
+        txn.txn_id,
+        'FAILED',
+        txn.op_txn_id || txn.op_ref_id,
+        'manual',
+        pool,
+        adminRemark
+      );
+      return res.status(200).json({
+        status: 'OK',
+        already_finalized: true,
+        refunded: false,
+        resolved_complaints: resolved,
+        message: 'Transaction was already FAILED; prevented duplicate refund.',
+      });
+    }
+
+    if (txn.status === 'SUCCESS' && action === 'FORCE_SUCCESS') {
+      await pool.execute(
+        `UPDATE transactions
+         SET op_txn_id = COALESCE(?, op_txn_id),
+             op_ref_id = COALESCE(?, op_ref_id),
+             updated_by = ?,
+             status_msg = CONCAT(COALESCE(status_msg, ''), ?)
+         WHERE txn_id = ?`,
+        [opTxnId, opTxnId, updatedBy, `|manual-FORCE_SUCCESS-by=${updatedBy}`, txn.txn_id]
+      );
+      const resolved = await autoResolvePendingComplaints(
+        txn.txn_id,
+        'SUCCESS',
+        opTxnId,
+        'manual',
+        pool,
+        adminRemark
+      );
+      return res.status(200).json({
+        status: 'OK',
+        already_finalized: true,
+        refunded: false,
+        resolved_complaints: resolved,
+      });
+    }
+
+    const allowedStatuses =
+      action === 'FORCE_FAIL_REFUND'
+        ? ['PENDING', 'ACCEPTED', 'SUCCESS']
+        : ['PENDING', 'ACCEPTED'];
+
+    if (!allowedStatuses.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Cannot run ${action} on a transaction already in ${txn.status} state`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      targetStatus,
+      opTxnId,
+      allowedStatuses,
+      null,
+      {
+        setResTime: true,
+        updatedBy,
+        opTxnId,
+        statusMsg: `|manual-${action}-by=${updatedBy}${opTxnId ? ` ref=${opTxnId}` : ''}`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: adminRemark,
+      }
+    );
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      refunded: result.refunded,
+      resolved_complaints: result.resolved_complaints || 0,
+      transaction: {
+        ...updatedRows[0],
+        amount: Number(updatedRows[0].amount),
+        resend_count: Number(updatedRows[0].resend_count || 0),
+      },
+    });
+  } catch (err) {
+    console.error('Manual transaction action error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/transactions/export', async (req, res) => {
+  const filter = buildTransactionsFilter(req.query);
+  if (filter.error) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: filter.error,
+    });
+  }
+
+  try {
+    const [rows] = await pool.query(
+      `SELECT t.id, t.txn_id, t.user_id, u.name AS user_name, t.mobile, t.operator, t.circle,
+              v.name AS vendor_name, t.amount, t.status, t.op_ref_id,
+              t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
+              t.op_txn_id, t.user_req_id, t.resend_count, t.resend_time, t.resend_by,
+              t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
+              t.retailer_comm_amount, t.vendor_margin_amount, t.net_profit_amount
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       ${filter.whereClause}
+       ORDER BY t.created_at DESC
+       LIMIT 10000`,
+      filter.params
+    );
+
+    const headers = [
+      'RecId',
+      'UserId',
+      'Number',
+      'Operator',
+      'Vendor',
+      'Amt',
+      'User Comm',
+      'Vendor Comm',
+      'Net Debit',
+      'Profit',
+      'Status',
+      'ReqTime',
+      'ResTime',
+      'StatusMsg',
+      'Circle',
+      'OurTxnId',
+      'VendorTxnId',
+      'OpTxnId',
+      'UserReqId',
+      'TxnId',
+      'R-CNT',
+      'RSND-Time',
+      'RSND-By',
+    ];
+    const lines = [headers.join(',')];
+    for (const row of rows) {
+      lines.push(
+        [
+          row.id,
+          row.user_name,
+          row.mobile,
+          row.operator,
+          row.vendor_name || '',
+          Number(row.amount).toFixed(2),
+          Number(row.user_comm ?? row.retailer_comm_amount ?? 0).toFixed(2),
+          Number(row.vendor_comm ?? row.vendor_margin_amount ?? 0).toFixed(2),
+          Number(row.net_debit ?? row.amount ?? 0).toFixed(2),
+          Number(row.admin_profit ?? row.net_profit_amount ?? 0).toFixed(2),
+          row.status,
+          row.req_time ? formatExportDateTime(row.req_time) : '',
+          row.res_time ? formatExportDateTime(row.res_time) : '',
+          row.status_msg || '',
+          row.circle || '',
+          row.our_txn_id || '',
+          row.vendor_txn_id || '',
+          row.op_txn_id || row.op_ref_id || '',
+          row.user_req_id || '',
+          row.txn_id,
+          row.resend_count || 0,
+          row.resend_time ? formatExportDateTime(row.resend_time) : '',
+          row.resend_by || '',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="recharge-report.csv"');
+    return res.status(200).send(lines.join('\r\n'));
+  } catch (err) {
+    console.error('Admin export transactions error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/reports/daybook', async (req, res) => {
+  const now = new Date();
+  const defaultDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const dateStr =
+    typeof req.query.date === 'string' && req.query.date.trim() !== ''
+      ? req.query.date.trim()
+      : defaultDate;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'date must be in YYYY-MM-DD format',
+    });
+  }
+
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const nextDayStr = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  const start = `${dateStr} 00:00:00`;
+  const end = `${nextDayStr} 00:00:00`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total_amount
+       FROM transactions
+       WHERE created_at >= ? AND created_at < ?
+       GROUP BY status`,
+      [start, end]
+    );
+
+    const [ledgerRows] = await pool.execute(
+      `SELECT type, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total_amount
+       FROM wallet_ledger
+       WHERE created_at >= ? AND created_at < ?
+       GROUP BY type`,
+      [start, end]
+    );
+
+    const transactionsSummary = {
+      SUCCESS: { count: 0, amount: 0 },
+      PENDING: { count: 0, amount: 0 },
+      FAILED: { count: 0, amount: 0 },
+      ACCEPTED: { count: 0, amount: 0 },
+      total_count: 0,
+      total_amount: 0,
+    };
+
+    for (const row of txnRows) {
+      const count = Number(row.cnt || 0);
+      const amount = Number(row.total_amount || 0);
+      if (transactionsSummary[row.status]) {
+        transactionsSummary[row.status] = { count, amount };
+      }
+      transactionsSummary.total_count += count;
+      transactionsSummary.total_amount =
+        Math.round((transactionsSummary.total_amount + amount) * 100) / 100;
+    }
+
+    const walletSummary = {
+      CREDIT: { count: 0, amount: 0 },
+      DEBIT: { count: 0, amount: 0 },
+      REFUND: { count: 0, amount: 0 },
+      COMMISSION: { count: 0, amount: 0 },
+      RE_DEBIT: { count: 0, amount: 0 },
+    };
+
+    for (const row of ledgerRows) {
+      if (walletSummary[row.type]) {
+        walletSummary[row.type] = {
+          count: Number(row.cnt || 0),
+          amount: Number(row.total_amount || 0),
+        };
+      }
+    }
+
+    return res.status(200).json({
+      status: 'OK',
+      date: dateStr,
+      transactions_summary: transactionsSummary,
+      wallet_summary: walletSummary,
+    });
+  } catch (err) {
+    console.error('Daybook report error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/redebit-logs', async (req, res) => {
+  try {
+    const [logs] = await pool.execute(
+      `SELECT r.*, u.name AS user_name, u.email AS user_email, u.wallet_balance AS current_wallet_balance
+       FROM redebit_logs r
+       JOIN users u ON u.id = r.user_id
+       ORDER BY r.created_at DESC, r.id DESC`
+    );
+
+    const [negativeUsers] = await pool.execute(
+      `SELECT id, name, email, wallet_balance
+       FROM users
+       WHERE wallet_balance < 0
+       ORDER BY wallet_balance ASC`
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      negative_balance_users_count: negativeUsers.length,
+      negative_users: negativeUsers.map((u) => ({
+        ...u,
+        wallet_balance: Number(u.wallet_balance),
+      })),
+      logs: logs.map((row) => ({
+        ...row,
+        amount: Number(row.amount),
+        wallet_before: Number(row.wallet_before),
+        wallet_after: Number(row.wallet_after),
+        current_wallet_balance: Number(row.current_wallet_balance),
+        is_negative_balance: Boolean(row.is_negative_balance),
+      })),
+    });
+  } catch (err) {
+    console.error('Fetch redebit logs error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.get('/nav-counts', async (req, res) => {
+  try {
+    const [[procRows], [compRows], [fundRows], queueCounts] = await Promise.all([
+      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE status = 'ACCEPTED'"),
+      pool.execute("SELECT COUNT(*) AS cnt FROM complaints WHERE status IN ('PENDING', 'OPEN', 'IN_PROGRESS')"),
+      pool
+        .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE status = 'PENDING'")
+        .catch(() => [[{ cnt: 0 }]]),
+      rechargeQueue.getJobCounts('wait', 'active', 'delayed').catch(() => ({
+        wait: 0,
+        active: 0,
+        delayed: 0,
+      })),
+    ]);
+
+    const processingCount = Number(procRows[0]?.cnt || 0);
+    const pendingComplaintsCount = Number(compRows[0]?.cnt || 0);
+    const pendingFundRequestsCount = Number(fundRows[0]?.cnt || 0);
+    const queueProcessingCount =
+      Number(queueCounts.wait || 0) +
+      Number(queueCounts.active || 0) +
+      Number(queueCounts.delayed || 0);
+
+    return res.status(200).json({
+      status: 'OK',
+      processingCount,
+      pendingComplaintsCount,
+      queueProcessingCount,
+      pendingFundRequestsCount,
+      pendingWalletRequests: pendingFundRequestsCount,
+      daybookPendingCount: pendingFundRequestsCount,
+    });
+  } catch (err) {
+    console.error('Nav counts error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/wallet-ledger', async (req, res) => {
+  const userId = req.query.user_id ? Number(req.query.user_id) : null;
+  const type =
+    typeof req.query.type === 'string' && req.query.type.trim() !== ''
+      ? req.query.type.trim().toUpperCase()
+      : 'ALL';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const dateFrom = typeof req.query.date_from === 'string' ? req.query.date_from.trim() : '';
+  const dateTo = typeof req.query.date_to === 'string' ? req.query.date_to.trim() : '';
+
+  const validTypes = new Set([
+    'ALL',
+    'CREDIT',
+    'DEBIT',
+    'REFUND',
+    'COMMISSION',
+    'RE_DEBIT',
+    'FUND_LOAD',
+    'CREDIT_GIVEN',
+    'RECHARGE_DEBIT',
+    'RECHARGE_REFUND',
+  ]);
+  if (!validTypes.has(type)) {
+    return res.status(400).json({ status: 'ERROR', message: 'Invalid ledger type filter' });
+  }
+  if ((dateFrom && !DATE_PATTERN.test(dateFrom)) || (dateTo && !DATE_PATTERN.test(dateTo))) {
+    return res
+      .status(400)
+      .json({ status: 'ERROR', message: 'date_from and date_to must use YYYY-MM-DD format' });
+  }
+
+  const conditions = [];
+  const params = [];
+  if (Number.isInteger(userId) && userId > 0) {
+    conditions.push('wl.user_id = ?');
+    params.push(userId);
+  }
+  if (type !== 'ALL') {
+    conditions.push('(wl.txn_type = ? OR wl.type = ?)');
+    params.push(type, type);
+  }
+  if (search) {
+    conditions.push('(wl.txn_id LIKE ? OR wl.remark LIKE ? OR u.name LIKE ? OR u.email LIKE ?)');
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  }
+  if (dateFrom) {
+    conditions.push('wl.created_at >= ?');
+    params.push(`${dateFrom} 00:00:00`);
+  }
+  if (dateTo) {
+    conditions.push('wl.created_at < DATE_ADD(?, INTERVAL 1 DAY)');
+    params.push(`${dateTo} 00:00:00`);
+  }
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT wl.*, u.name AS user_name, u.email AS user_email
+       FROM wallet_ledger wl
+       JOIN users u ON u.id = wl.user_id
+       ${whereClause}
+       ORDER BY wl.created_at DESC, wl.id DESC
+       LIMIT 200`,
+      params
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      entries: rows.map((r) => ({
+        ...r,
+        txn_type:
+          r.txn_type ||
+          (r.type === 'COMMISSION'
+            ? 'COMMISSION'
+            : r.type === 'REFUND'
+            ? 'RECHARGE_REFUND'
+            : r.type === 'DEBIT'
+            ? 'RECHARGE_DEBIT'
+            : r.type === 'RE_DEBIT'
+            ? 'RE_DEBIT'
+            : 'FUND_LOAD'),
+        amount: Number(r.amount),
+        opening_balance: Number(r.opening_balance),
+        closing_balance: Number(r.closing_balance),
+      })),
+    });
+  } catch (err) {
+    console.error('Admin wallet ledger error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/activity-logs', async (req, res) => {
+  try {
+    const [rows] = await pool.execute(
+      `(
+         SELECT CONCAT('TXN-', t.id) AS event_id,
+                'MANUAL_OR_RESEND' AS category,
+                COALESCE(t.updated_by, t.resend_by, 'System') AS actor,
+                CONCAT(t.txn_id, ' (', t.operator, ' ', t.mobile, ') -> ', t.status, COALESCE(CONCAT(' | ', t.status_msg), '')) AS description,
+                NULL AS ip_address,
+                NULL AS city,
+                NULL AS region,
+                NULL AS country,
+                NULL AS latitude,
+                NULL AS longitude,
+                NULL AS location_source,
+                NULL AS user_agent,
+                COALESCE(t.res_time, t.resend_time, t.updated_at) AS event_time
+         FROM transactions t
+         WHERE t.updated_by IS NOT NULL OR t.resend_by IS NOT NULL
+         ORDER BY event_time DESC
+         LIMIT 50
+       )
+       UNION ALL
+       (
+         SELECT CONCAT('FUND-', fr.id) AS event_id,
+                'FUND_DECISION' AS category,
+                COALESCE(fr.approved_by, 'Admin') AS actor,
+                CONCAT('Fund Request #', fr.id, ' (Rs.', fr.amount, ', UTR: ', fr.utr_number, ') -> ', fr.status) AS description,
+                NULL AS ip_address,
+                NULL AS city,
+                NULL AS region,
+                NULL AS country,
+                NULL AS latitude,
+                NULL AS longitude,
+                NULL AS location_source,
+                NULL AS user_agent,
+                COALESCE(fr.approved_at, fr.updated_at) AS event_time
+         FROM fund_requests fr
+         WHERE fr.status <> 'PENDING'
+         ORDER BY event_time DESC
+         LIMIT 50
+       )
+       UNION ALL
+       (
+         SELECT CONCAT('REDEBIT-', r.id) AS event_id,
+                'LATE_REDEBIT' AS category,
+                'ReDebitEngine' AS actor,
+                CONCAT(r.txn_id, ' Rs.', r.amount, ' re-debited (', COALESCE(r.note, ''), ')') AS description,
+                NULL AS ip_address,
+                NULL AS city,
+                NULL AS region,
+                NULL AS country,
+                NULL AS latitude,
+                NULL AS longitude,
+                NULL AS location_source,
+                NULL AS user_agent,
+                r.created_at AS event_time
+         FROM redebit_logs r
+         ORDER BY r.created_at DESC
+         LIMIT 50
+       )
+       UNION ALL
+       (
+         SELECT CONCAT('FAILOVER-', ra.id) AS event_id,
+                'AUTO_FAILOVER' AS category,
+                'RoutingEngine' AS actor,
+                CONCAT(ra.operator_code, ': ', ra.reason) AS description,
+                NULL AS ip_address,
+                NULL AS city,
+                NULL AS region,
+                NULL AS country,
+                NULL AS latitude,
+                NULL AS longitude,
+                NULL AS location_source,
+                NULL AS user_agent,
+                ra.created_at AS event_time
+         FROM routing_alerts ra
+         ORDER BY ra.created_at DESC
+         LIMIT 50
+       )
+       UNION ALL
+       (
+         SELECT CONCAT('DISPUTE-', c.id) AS event_id,
+                'DISPUTE_ACTION' AS category,
+                CASE WHEN c.raised_by = 'ADMIN' THEN 'Admin' ELSE 'Auto/Admin' END AS actor,
+                CONCAT('Complaint #', c.id, ' (', c.txn_id, ') -> ', c.status, COALESCE(CONCAT(' | ', c.admin_remark), '')) AS description,
+                NULL AS ip_address,
+                NULL AS city,
+                NULL AS region,
+                NULL AS country,
+                NULL AS latitude,
+                NULL AS longitude,
+                NULL AS location_source,
+                NULL AS user_agent,
+                c.updated_at AS event_time
+         FROM complaints c
+         WHERE c.status <> 'PENDING' OR c.raised_by = 'ADMIN'
+         ORDER BY c.updated_at DESC
+         LIMIT 50
+       )
+       UNION ALL
+       (
+         SELECT CONCAT('AUTH-', al.id) AS event_id,
+                al.category AS category,
+                al.actor AS actor,
+                al.description AS description,
+                al.ip_address AS ip_address,
+                al.city AS city,
+                al.region AS region,
+                al.country AS country,
+                al.latitude AS latitude,
+                al.longitude AS longitude,
+                al.location_source AS location_source,
+                al.user_agent AS user_agent,
+                al.created_at AS event_time
+         FROM activity_logs al
+         ORDER BY al.created_at DESC
+         LIMIT 50
+       )
+       ORDER BY event_time DESC
+       LIMIT 100`
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      logs: rows.map((r) => ({
+        ...r,
+        latitude: r.latitude !== null ? Number(r.latitude) : null,
+        longitude: r.longitude !== null ? Number(r.longitude) : null,
+      })),
+    });
+  } catch (err) {
+    console.error('Admin activity logs error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/queue-status', async (req, res) => {
+  try {
+    const [counts, inFlightRows] = await Promise.all([
+      rechargeQueue.getJobCounts('wait', 'active', 'delayed', 'completed', 'failed'),
+      pool.execute(
+        `SELECT t.*, u.name AS user_name, v.name AS vendor_name,
+                (SELECT COUNT(*) FROM transaction_attempts ta WHERE ta.transaction_id = t.id) AS attempts_count
+         FROM transactions t
+         JOIN users u ON u.id = t.user_id
+         LEFT JOIN vendors v ON v.id = t.vendor_id
+         WHERE t.status IN ('ACCEPTED', 'PENDING')
+         ORDER BY t.created_at DESC
+         LIMIT 100`
+      ),
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      queue_counts: {
+        wait: Number(counts.wait || 0),
+        active: Number(counts.active || 0),
+        delayed: Number(counts.delayed || 0),
+        completed: Number(counts.completed || 0),
+        failed: Number(counts.failed || 0),
+        total_active:
+          Number(counts.wait || 0) + Number(counts.active || 0) + Number(counts.delayed || 0),
+      },
+      transactions: inFlightRows[0].map((row) => ({
+        ...row,
+        amount: Number(row.amount),
+        resend_count: Number(row.resend_count || 0),
+        attempts_count: Number(row.attempts_count || 0),
+      })),
+    });
+  } catch (err) {
+    console.error('Queue status error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/dashboard-summary', async (req, res) => {
+  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const todayStart = `${todayIst} 00:00:00`;
+  const todayEnd = `${todayIst} 23:59:59`;
+  const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+
+  try {
+    const [
+      [pendingPurRows],
+      [pendingSalesRows],
+      [pendingPurCompRows],
+      [pendingSalesCompRows],
+      [todayPurRows],
+      [todaySalesRows],
+      [todayTopupRows],
+      [todayBankSettleRows],
+      [lockAmtRows],
+      [pendingPurW2rRows],
+      [pendingSalesW2rRows],
+      [fakeCompRows],
+      [purByOpRows],
+      [salesByOpRows],
+      [stockByOpRows],
+    ] = await Promise.all([
+      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE status IN ('PENDING', 'ACCEPTED')"),
+      pool
+        .execute(
+          `SELECT COUNT(*) AS cnt
+           FROM transactions t
+           JOIN api_credentials ac ON ac.user_id = t.user_id AND ac.is_api_enabled = 1
+           WHERE t.status IN ('PENDING', 'ACCEPTED')`
+        )
+        .catch(() => [[{ cnt: 0 }]]),
+      pool.execute("SELECT COUNT(*) AS cnt FROM complaints WHERE status IN ('PENDING', 'OPEN', 'IN_PROGRESS')"),
+      pool
+        .execute(
+          `SELECT COUNT(*) AS cnt
+           FROM complaints c
+           JOIN api_credentials ac ON ac.user_id = c.user_id AND ac.is_api_enabled = 1
+           WHERE c.status IN ('PENDING', 'OPEN', 'IN_PROGRESS')`
+        )
+        .catch(() => [[{ cnt: 0 }]]),
+      pool.execute(
+        `SELECT COALESCE(SUM(amount), 0) AS amt
+         FROM transactions
+         WHERE status = 'SUCCESS' AND created_at >= ? AND created_at <= ?`,
+        [todayStart, todayEnd]
+      ),
+      pool
+        .execute(
+          `SELECT COALESCE(SUM(t.amount), 0) AS amt
+           FROM transactions t
+           JOIN api_credentials ac ON ac.user_id = t.user_id AND ac.is_api_enabled = 1
+           WHERE t.status = 'SUCCESS' AND t.created_at >= ? AND t.created_at <= ?`,
+          [todayStart, todayEnd]
+        )
+        .catch(() => [[{ amt: 0 }]]),
+      pool
+        .execute(
+          `SELECT COALESCE(SUM(amount), 0) AS amt
+           FROM fund_requests
+           WHERE status IN ('PENDING', 'APPROVED') AND created_at >= ? AND created_at <= ?`,
+          [todayStart, todayEnd]
+        )
+        .catch(() => [[{ amt: 0 }]]),
+      pool
+        .execute(
+          `SELECT COALESCE(SUM(amount), 0) AS amt
+           FROM vendor_transactions
+           WHERE txn_type IN ('ADD_PAYMENT', 'SETTLE_CREDIT') AND created_at >= ? AND created_at <= ?`,
+          [todayStart, todayEnd]
+        )
+        .catch(() => [[{ amt: 0 }]]),
+      pool.execute(
+        "SELECT COALESCE(SUM(amount), 0) AS amt FROM transactions WHERE status IN ('PENDING', 'ACCEPTED')"
+      ),
+      pool.execute(
+        "SELECT COUNT(*) AS cnt FROM complaints WHERE status = 'PENDING' AND COALESCE(reason, '') LIKE '%Wrong-to-Right%'"
+      ),
+      pool.execute(
+        "SELECT COUNT(*) AS cnt FROM complaints WHERE status = 'PENDING' AND COALESCE(raised_by, 'USER') <> 'ADMIN' AND COALESCE(reason, '') LIKE '%Wrong-to-Right%'"
+      ),
+      pool.execute(
+        "SELECT COUNT(*) AS cnt FROM complaints WHERE status = 'REJECTED' AND updated_at >= ? AND updated_at <= ?",
+        [todayStart, todayEnd]
+      ),
+      pool.execute(
+        `SELECT UPPER(COALESCE(NULLIF(TRIM(operator), ''), 'UNKNOWN')) AS operator,
+                COALESCE(SUM(amount), 0) AS amount,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(vendor_margin_amount), 0) AS commission
+         FROM transactions
+         WHERE status = 'SUCCESS' AND created_at >= ? AND created_at <= ?
+         GROUP BY UPPER(COALESCE(NULLIF(TRIM(operator), ''), 'UNKNOWN'))
+         ORDER BY amount DESC`,
+        [todayStart, todayEnd]
+      ),
+      pool
+        .execute(
+          `SELECT UPPER(COALESCE(NULLIF(TRIM(t.operator), ''), 'UNKNOWN')) AS operator,
+                  COALESCE(SUM(t.amount), 0) AS amount,
+                  COUNT(*) AS cnt,
+                  COALESCE(SUM(t.retailer_comm_amount), 0) AS commission
+           FROM transactions t
+           JOIN api_credentials ac ON ac.user_id = t.user_id AND ac.is_api_enabled = 1
+           WHERE t.status = 'SUCCESS' AND t.created_at >= ? AND t.created_at <= ?
+           GROUP BY UPPER(COALESCE(NULLIF(TRIM(t.operator), ''), 'UNKNOWN'))
+           ORDER BY amount DESC`,
+          [todayStart, todayEnd]
+        )
+        .catch(() => [[]]),
+      pool
+        .execute(
+          `SELECT UPPER(TRIM(vom.operator_code)) AS operator,
+                  COALESCE(AVG(vom.vendor_margin_percent), 0) AS avg_margin_percent,
+                  COALESCE(SUM(GREATEST(COALESCE(NULLIF(v.balance_inr, 0), v.v_bal_inr, 0), 0)), 0) AS available_amount
+           FROM vendor_operator_margins vom
+           JOIN vendors v ON v.id = vom.vendor_id
+           WHERE v.is_active = 1 AND vom.is_enabled = 1
+           GROUP BY UPPER(TRIM(vom.operator_code))`
+        )
+        .catch(() => [[]]),
+    ]);
+
+    const todayPurchaseByOp = purByOpRows.map((r) => {
+      const amount = round2(r.amount);
+      const commission = round2(r.commission);
+      return {
+        operator: r.operator,
+        amount,
+        count: Number(r.cnt || 0),
+        commission,
+        avgPercent: amount > 0 ? round2((commission / amount) * 100) : 0,
+      };
+    });
+    const purTotAmt = round2(todayPurchaseByOp.reduce((s, r) => s + r.amount, 0));
+    const purTotCnt = todayPurchaseByOp.reduce((s, r) => s + r.count, 0);
+    const purTotComm = round2(todayPurchaseByOp.reduce((s, r) => s + r.commission, 0));
+
+    const todaySalesByOp = salesByOpRows.map((r) => {
+      const amount = round2(r.amount);
+      const commission = round2(r.commission);
+      return {
+        operator: r.operator,
+        amount,
+        count: Number(r.cnt || 0),
+        avgPercent: amount > 0 ? round2((commission / amount) * 100) : 0,
+      };
+    });
+    const salesTotAmt = round2(todaySalesByOp.reduce((s, r) => s + r.amount, 0));
+    const salesTotCnt = todaySalesByOp.reduce((s, r) => s + r.count, 0);
+    const salesTotComm = round2(salesByOpRows.reduce((s, r) => s + round2(r.commission), 0));
+
+    const STOCK_OPERATORS = [
+      { key: 'D2H', name: 'Videocon d2h', aliases: ['D2H', 'VIDEOCON_D2H', 'VIDEOCON'] },
+      { key: 'VI', name: 'Vi', aliases: ['VI', 'VODAFONE', 'IDEA'] },
+      { key: 'DISHTV', name: 'DishTV', aliases: ['DISHTV', 'DISH_TV'] },
+      { key: 'BSNL_TT', name: 'BSNL Talktime', aliases: ['BSNL_TT', 'BSNL'] },
+      { key: 'AIRTEL', name: 'Airtel', aliases: ['AIRTEL'] },
+      { key: 'JIO', name: 'Jio', aliases: ['JIO', 'RELIANCE_JIO'] },
+      { key: 'TATASKY', name: 'Tata Sky', aliases: ['TATASKY', 'TATA_PLAY', 'TATA_SKY'] },
+      { key: 'BSNL_STV', name: 'BSNL Special', aliases: ['BSNL_STV', 'BSNL_SPECIAL'] },
+      { key: 'SUN_DIRECT', name: 'Sun Direct', aliases: ['SUN_DIRECT', 'SUNDIRECT'] },
+      { key: 'AIRTEL_DTH', name: 'Airtel Digital TV', aliases: ['AIRTEL_DTH', 'AIRTEL_DIGITAL_TV'] },
+    ];
+
+    const stockByCode = new Map();
+    for (const row of stockByOpRows) {
+      const code = String(row.operator || '').trim().toUpperCase();
+      if (code) stockByCode.set(code, row);
+    }
+
+    const availableStockByOp = STOCK_OPERATORS.map((op) => {
+      const matched = op.aliases.map((alias) => stockByCode.get(alias)).find(Boolean) || null;
+      return {
+        key: op.key,
+        operator: op.name,
+        code: matched ? matched.operator : op.key,
+        avgMarginPercent: matched ? round2(matched.avg_margin_percent) : 0,
+        availableAmount: matched ? round2(matched.available_amount) : 0,
+      };
+    });
+    const availableStockTotal = round2(
+      availableStockByOp.reduce((sum, item) => sum + Number(item.availableAmount || 0), 0)
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      date: todayIst,
+      pendingPurchaseTxns: Number(pendingPurRows[0]?.cnt || 0),
+      pendingSalesTxns: Number(pendingSalesRows[0]?.cnt || 0),
+      pendingPurchaseComplaints: Number(pendingPurCompRows[0]?.cnt || 0),
+      pendingSalesComplaints: Number(pendingSalesCompRows[0]?.cnt || 0),
+      todayPurchaseTotal: round2(todayPurRows[0]?.amt),
+      todaySalesTotal: round2(todaySalesRows[0]?.amt),
+      todayTopupRequest: round2(todayTopupRows[0]?.amt),
+      todayBankSettlement: round2(todayBankSettleRows[0]?.amt),
+      lockAmount: round2(lockAmtRows[0]?.amt),
+      pendingPurchaseW2R: Number(pendingPurW2rRows[0]?.cnt || 0),
+      pendingSalesW2R: Number(pendingSalesW2rRows[0]?.cnt || 0),
+      fakeComplainResolve: Number(fakeCompRows[0]?.cnt || 0),
+      todayPurchaseByOp,
+      todayPurchaseTotals: {
+        amount: purTotAmt,
+        count: purTotCnt,
+        commission: purTotComm,
+        avgPercent: purTotAmt > 0 ? round2((purTotComm / purTotAmt) * 100) : 0,
+      },
+      todaySalesByOp,
+      todaySalesTotals: {
+        amount: salesTotAmt,
+        count: salesTotCnt,
+        avgPercent: salesTotAmt > 0 ? round2((salesTotComm / salesTotAmt) * 100) : 0,
+      },
+      availableStockByOp,
+      availableStockTotal,
+    });
+  } catch (err) {
+    console.error('Admin dashboard summary error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/wallet-summary', async (req, res) => {
+  try {
+    const [[aggRows], [adminRows]] = await Promise.all([
+      pool.execute(
+        `SELECT
+           COALESCE(SUM(CASE WHEN role = 'RETAILER' THEN wallet_balance ELSE 0 END), 0) AS total_retailer_wallet,
+           COALESCE(SUM(CASE WHEN role = 'RETAILER' AND wallet_balance < 0 THEN ABS(wallet_balance) ELSE 0 END), 0) AS total_credit_dues
+         FROM users`
+      ),
+      pool.execute('SELECT wallet_balance FROM users WHERE id = ? LIMIT 1', [req.user.id]),
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      total_retailer_wallet: Math.round(Number(aggRows[0]?.total_retailer_wallet || 0) * 100) / 100,
+      total_credit_dues: Math.round(Number(aggRows[0]?.total_credit_dues || 0) * 100) / 100,
+      admin_wallet_balance: Math.round(Number(adminRows[0]?.wallet_balance || 0) * 100) / 100,
+    });
+  } catch (err) {
+    console.error('Admin wallet summary error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+module.exports = router;
