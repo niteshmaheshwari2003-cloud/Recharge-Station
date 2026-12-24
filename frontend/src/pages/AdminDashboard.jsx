@@ -45,11 +45,21 @@ import AdminVendorListSection from '../components/vendors/AdminVendorListSection
 import AdminVendorTransactionsSection from '../components/vendors/AdminVendorTransactionsSection';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
+import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
+import AdminRetailerSalesReportSection from '../components/reports/AdminRetailerSalesReportSection';
+import AdminVendorSummaryReportSection from '../components/reports/AdminVendorSummaryReportSection';
+import AdminMasterDayBookSection from '../components/reports/AdminMasterDayBookSection';
+import AdminMasterTransactionsReportSection from '../components/reports/AdminMasterTransactionsReportSection';
 import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const SETTING_PATH_BY_TAB = {
   'purchase-complaints': '/admin/reports/complaints',
+  'report-operator-pnl': '/admin/reports/operator-pnl',
+  'report-retailer-sales': '/admin/reports/retailer-sales',
+  'report-vendor-summary': '/admin/reports/vendor-summary',
+  'report-master-daybook': '/admin/reports/daybook',
+  'report-master-transactions': '/admin/reports/transactions',
   'account-banks': '/admin/bank/details',
   'account-funds': '/admin/bank/fund-requests',
   'account-van': '/admin/bank/van-logs',
@@ -337,6 +347,12 @@ export default function AdminDashboard() {
             badge: queueProcessingCount,
             alwaysShowBadge: true,
           },
+          { id: 'reports-analytics-div', divider: true },
+          { id: 'report-operator-pnl', label: 'Operator P&L Report' },
+          { id: 'report-retailer-sales', label: 'Retailer Sales Report' },
+          { id: 'report-vendor-summary', label: 'Vendor Usage Summary' },
+          { id: 'report-master-daybook', label: 'Master DayBook & Ledger' },
+          { id: 'report-master-transactions', label: 'All Txns & Stuck Pending' },
         ],
       },
       {
@@ -1014,6 +1030,30 @@ export default function AdminDashboard() {
         <AdminRechargeProcessingSection
           vendors={vendors}
           onDataUpdated={() => loadAll(true)}
+          onBanner={setBanner}
+        />
+      )}
+
+      {activeTab === 'report-operator-pnl' && (
+        <AdminOperatorPnlReportSection onBanner={setBanner} />
+      )}
+
+      {activeTab === 'report-retailer-sales' && (
+        <AdminRetailerSalesReportSection onBanner={setBanner} />
+      )}
+
+      {activeTab === 'report-vendor-summary' && (
+        <AdminVendorSummaryReportSection onBanner={setBanner} />
+      )}
+
+      {activeTab === 'report-master-daybook' && (
+        <AdminMasterDayBookSection onBanner={setBanner} />
+      )}
+
+      {activeTab === 'report-master-transactions' && (
+        <AdminMasterTransactionsReportSection
+          users={users}
+          vendors={vendors}
           onBanner={setBanner}
         />
       )}

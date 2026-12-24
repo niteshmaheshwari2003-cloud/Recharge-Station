@@ -122,4 +122,21 @@ export async function downloadRetailerLedgerCsv(params = {}) {
   );
 }
 
+export async function downloadAdminReportCsv(
+  reportSlug,
+  params = {},
+  fallbackFilename = 'admin-report.csv'
+) {
+  const response = await client.get(`/admin/reports/${reportSlug}`, {
+    params: { ...params, format: 'csv' },
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'text/csv;charset=utf-8;',
+    fallbackFilename,
+    response.headers['content-disposition']
+  );
+}
+
 export default client;

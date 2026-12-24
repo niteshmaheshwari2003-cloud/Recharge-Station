@@ -35,6 +35,7 @@ const settingsRoutes = require('./routes/settingsRoutes');
 const daybookRoutes = require('./routes/daybookRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
 const retailerReportRoutes = require('./routes/retailerReportRoutes');
+const adminReportsRoutes = require('./routes/adminReportsRoutes');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
 const app = express();
@@ -49,6 +50,8 @@ app.use(express.json({ limit: '5mb' }));
 app.use('/uploads', express.static(path.resolve(__dirname, 'uploads')));
 
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/admin/reports', adminReportsRoutes);
+app.use('/api/admin/reports', adminReportsRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);
