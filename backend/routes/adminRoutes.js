@@ -13,6 +13,12 @@ const router = express.Router();
 
 const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED']);
 
+function isTestCallbackAllowed() {
+  if (process.env.ENABLE_TEST_CALLBACKS === 'true') return true;
+  if (process.env.ENABLE_TEST_CALLBACKS === 'false') return false;
+  return process.env.NODE_ENV !== 'production';
+}
+
 router.use(verifyToken, requireAdmin);
 
 router.get('/users', async (req, res) => {
@@ -1016,6 +1022,127 @@ router.post('/transactions/bulk-force-fail', async (req, res) => {
   }
 });
 
+router.get('/sandbox-config', (req, res) => {
+  return res.status(200).json({
+    status: 'OK',
+    enableTestCallbacks: isTestCallbackAllowed(),
+  });
+});
+
+router.post('/transactions/:txnId/simulate-callback', async (req, res) => {
+  if (!isTestCallbackAllowed()) {
+    return res.status(403).json({
+      status: 'FORBIDDEN',
+      message: 'Test callback simulator is disabled when not in sandbox/test mode',
+    });
+  }
+
+  const rawTxnId = String(req.params.txnId || '').trim();
+  const targetStatus = String(req.body?.status || '').trim().toUpperCase();
+  const rawOpRefId =
+    typeof req.body?.opRefId === 'string' && req.body.opRefId.trim() !== ''
+      ? req.body.opRefId.trim()
+      : null;
+
+  if (!rawTxnId || (targetStatus !== 'SUCCESS' && targetStatus !== 'FAILED')) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Valid txnId and status (SUCCESS or FAILED) are required',
+    });
+  }
+
+  const numericId = Number(rawTxnId);
+  const isNumeric = Number.isInteger(numericId) && numericId > 0;
+  const adminLabel = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT id, txn_id, user_id, vendor_id, status FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT id, txn_id, user_id, vendor_id, status FROM transactions WHERE txn_id = ? OR our_txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawTxnId] : [rawTxnId, rawTxnId]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: `Transaction ${rawTxnId} not found`,
+      });
+    }
+
+    const existing = txnRows[0];
+    const resolvedOpRefId =
+      rawOpRefId || (targetStatus === 'SUCCESS' ? `SIMOP${Date.now()}` : null);
+
+    const result = await finalizeTransaction(
+      existing.txn_id,
+      targetStatus,
+      resolvedOpRefId,
+      ['PENDING'],
+      existing.vendor_id ?? null,
+      {
+        setResTime: true,
+        updatedBy: adminLabel,
+        statusMsg: `|sim-callback=${targetStatus}${resolvedOpRefId ? ` ref=${resolvedOpRefId}` : ''} by ${adminLabel}`,
+        opTxnId: resolvedOpRefId,
+        autoResolveComplaintsSource: 'manual',
+      }
+    );
+
+    if (!result.found) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: `Transaction ${existing.txn_id} not found`,
+      });
+    }
+
+    if (result.skipped) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${existing.txn_id} is ${result.status}; only PENDING transactions can be simulated`,
+        txn_id: existing.txn_id,
+        current_status: result.status,
+      });
+    }
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, u.wallet_balance AS user_wallet_balance, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?
+       LIMIT 1`,
+      [existing.txn_id]
+    );
+    const updatedTxn = updatedRows[0] || null;
+
+    return res.status(200).json({
+      status: 'OK',
+      simulated: true,
+      txn_id: result.txn_id,
+      final_status: result.status,
+      op_ref_id: result.op_ref_id,
+      op_txn_id: result.op_txn_id,
+      refunded: Boolean(result.refunded),
+      commission_credited: Number(result.commission_credited || 0),
+      user_wallet_balance: updatedTxn ? Number(updatedTxn.user_wallet_balance) : null,
+      transaction: updatedTxn
+        ? {
+            ...updatedTxn,
+            amount: Number(updatedTxn.amount),
+            resend_count: Number(updatedTxn.resend_count || 0),
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Simulate callback error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
 router.post('/transactions/:id/auto-check', async (req, res) => {
   const rawIdentifier = String(req.params.id || '').trim();
   if (!rawIdentifier) {
@@ -1627,6 +1754,7 @@ router.get('/nav-counts', async (req, res) => {
       pendingFundRequestsCount,
       pendingWalletRequests: pendingFundRequestsCount,
       daybookPendingCount: pendingFundRequestsCount,
+      enableTestCallbacks: isTestCallbackAllowed(),
     });
   } catch (err) {
     console.error('Nav counts error:', err);

@@ -48,6 +48,7 @@ app.use('/uploads', express.static(path.resolve(__dirname, 'uploads')));
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/admin', adminRoutes);
 app.use('/api/v1/admin', analyticsRoutes);
 app.use('/api/v1/admin', switchRoutes);
 app.use('/api/v1/admin/settings', settingsRoutes);

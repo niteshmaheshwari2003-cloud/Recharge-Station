@@ -60,6 +60,8 @@ export default function AdminRechargeReportSection({
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [resendingTxnId, setResendingTxnId] = useState('');
+  const [simulatingKey, setSimulatingKey] = useState('');
+  const [testCallbacksEnabled, setTestCallbacksEnabled] = useState(false);
   const [selectedIds, setSelectedIds] = useState({});
   const [expandedMsgIds, setExpandedMsgIds] = useState({});
   const [manualTarget, setManualTarget] = useState(null);
@@ -96,6 +98,21 @@ export default function AdminRechargeReportSection({
     },
     [appliedFilters, page, limit, buildQueryParams, onBanner]
   );
+
+  useEffect(() => {
+    let active = true;
+    client
+      .get('/admin/sandbox-config')
+      .then(({ data }) => {
+        if (active) setTestCallbacksEnabled(Boolean(data?.enableTestCallbacks));
+      })
+      .catch(() => {
+        if (active) setTestCallbacksEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     fetchReport(false);
@@ -151,6 +168,36 @@ export default function AdminRechargeReportSection({
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to resend transaction') });
     } finally {
       setResendingTxnId('');
+    }
+  }
+
+  async function handleSimulateCallback(txn, targetStatus) {
+    const identifier = txn.txn_id || txn.id;
+    const opKey = `${txn.txn_id}:${targetStatus}`;
+    setSimulatingKey(opKey);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.post(
+        `/admin/transactions/${encodeURIComponent(identifier)}/simulate-callback`,
+        { status: targetStatus }
+      );
+      onBanner?.({
+        type: 'success',
+        text:
+          targetStatus === 'FAILED'
+            ? `Simulated FAILED callback for ${txn.txn_id} and refunded ${formatINR(txn.amount)} to ${txn.user_name || 'retailer'}.`
+            : `Simulated SUCCESS callback for ${txn.txn_id} (OP Ref: ${data.op_ref_id || '-'}).`,
+      });
+      await fetchReport();
+      onDataUpdated?.();
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, `Failed to simulate ${targetStatus} callback`),
+      });
+      await fetchReport();
+    } finally {
+      setSimulatingKey('');
     }
   }
 
@@ -563,19 +610,47 @@ export default function AdminRechargeReportSection({
                         )}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={!canResend || resendingTxnId === txn.txn_id}
-                          onClick={() => handleResend(txn)}
-                          title={
-                            canResend
-                              ? 'Resend to vendor queue'
-                              : 'Only PENDING/ACCEPTED transactions can be resent'
-                          }
-                          className="rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-                        >
-                          {resendingTxnId === txn.txn_id ? '...' : 'Resend'}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          {testCallbacksEnabled && txn.status === 'PENDING' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={Boolean(simulatingKey)}
+                                onClick={() => handleSimulateCallback(txn, 'SUCCESS')}
+                                title="Sandbox: Simulate SUCCESS callback"
+                                className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                              >
+                                {simulatingKey === `${txn.txn_id}:SUCCESS`
+                                  ? '...'
+                                  : 'Simulate Success'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(simulatingKey)}
+                                onClick={() => handleSimulateCallback(txn, 'FAILED')}
+                                title="Sandbox: Simulate FAILED callback & refund wallet"
+                                className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                              >
+                                {simulatingKey === `${txn.txn_id}:FAILED`
+                                  ? '...'
+                                  : 'Simulate Failed & Refund'}
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!canResend || resendingTxnId === txn.txn_id}
+                            onClick={() => handleResend(txn)}
+                            title={
+                              canResend
+                                ? 'Resend to vendor queue'
+                                : 'Only PENDING/ACCEPTED transactions can be resent'
+                            }
+                            className="rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            {resendingTxnId === txn.txn_id ? '...' : 'Resend'}
+                          </button>
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
                         {formatDateTime(txn.req_time || txn.created_at)}
