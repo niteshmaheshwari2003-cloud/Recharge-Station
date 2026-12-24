@@ -561,7 +561,8 @@ router.get('/transactions', async (req, res) => {
               t.vendor_id, v.name AS vendor_name,
               t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id,
               t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
-              t.op_txn_id, t.user_req_id, t.resend_count, t.resend_time, t.resend_by,
+              t.op_txn_id, t.user_req_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
+              t.resend_count, t.resend_time, t.resend_by,
               t.updated_by, t.created_at, t.updated_at,
               t.vendor_margin_percent, t.vendor_margin_amount,
               t.retailer_comm_percent, t.retailer_comm_amount, t.net_profit_amount,
@@ -1509,7 +1510,8 @@ router.get('/transactions/export', async (req, res) => {
       `SELECT t.id, t.txn_id, t.user_id, u.name AS user_name, t.mobile, t.operator, t.circle,
               v.name AS vendor_name, t.amount, t.status, t.op_ref_id,
               t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
-              t.op_txn_id, t.user_req_id, t.resend_count, t.resend_time, t.resend_by,
+              t.op_txn_id, t.user_req_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
+              t.resend_count, t.resend_time, t.resend_by,
               t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
               t.retailer_comm_amount, t.vendor_margin_amount, t.net_profit_amount
        FROM transactions t

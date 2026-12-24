@@ -10,9 +10,43 @@ const { checkVendorTransactionStatus } = require('./services/statusCheckService'
 let isCheckingTxns = false;
 let isCheckingComplaints = false;
 
+function getStatusCheckConfig() {
+  const minAgeMinutes = Math.max(1, Number(process.env.STATUS_CHECK_MIN_AGE_MINUTES) || 1);
+  const maxAgeHours = Math.max(1, Number(process.env.STATUS_CHECK_MAX_AGE_HOURS) || 24);
+  const maxRetries = Math.max(1, Number(process.env.STATUS_CHECK_MAX_RETRIES) || 60);
+  return { minAgeMinutes, maxAgeHours, maxRetries };
+}
+
 /**
- * Poll the supplier status API for PENDING transactions older than 1 minute
- * and settle each to SUCCESS or FAILED (with atomic wallet refund on FAILED).
+ * Mark PENDING transactions that exceeded max age or max retry limit for manual Admin review
+ * so the background cron stops polling them automatically.
+ */
+async function flagExpiredPendingForManualReview(maxAgeHours, maxRetries) {
+  const [res] = await pool.execute(
+    `UPDATE transactions
+     SET manual_review_required = 1,
+         status_msg = CONCAT(COALESCE(status_msg, ''), '|manual-review=max-age-or-retries-exceeded')
+     WHERE status = 'PENDING'
+       AND manual_review_required = 0
+       AND (
+         created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)
+         OR status_check_count >= ?
+       )`,
+    [maxAgeHours, maxRetries]
+  );
+
+  if (res.affectedRows > 0) {
+    console.warn(
+      `[StatusCron] Flagged ${res.affectedRows} stale PENDING transaction(s) for manual Admin review (maxAge=${maxAgeHours}h, maxRetries=${maxRetries}).`
+    );
+  }
+  return res.affectedRows;
+}
+
+/**
+ * Poll the assigned vendor status API every 60 seconds for PENDING transactions
+ * older than 1 minute and within the configured max age / max retry limits.
+ * Settles each to SUCCESS or FAILED (via the shared atomic callback handler).
  */
 async function checkPendingTransactions() {
   if (isCheckingTxns) {
@@ -21,13 +55,21 @@ async function checkPendingTransactions() {
 
   isCheckingTxns = true;
   try {
+    const { minAgeMinutes, maxAgeHours, maxRetries } = getStatusCheckConfig();
+
+    await flagExpiredPendingForManualReview(maxAgeHours, maxRetries);
+
     const [pendingRows] = await pool.execute(
-      `SELECT txn_id, vendor_id, our_txn_id, vendor_txn_id, op_ref_id, op_txn_id
+      `SELECT txn_id, vendor_id, our_txn_id, vendor_txn_id, op_ref_id, op_txn_id, status_check_count
        FROM transactions
        WHERE status = 'PENDING'
-         AND created_at <= DATE_SUB(NOW(), INTERVAL 1 MINUTE)
+         AND manual_review_required = 0
+         AND created_at <= DATE_SUB(NOW(), INTERVAL ? MINUTE)
+         AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)
+         AND status_check_count < ?
        ORDER BY created_at ASC
-       LIMIT 100`
+       LIMIT 100`,
+      [minAgeMinutes, maxAgeHours, maxRetries]
     );
 
     if (pendingRows.length === 0) {
@@ -38,9 +80,29 @@ async function checkPendingTransactions() {
 
     for (const row of pendingRows) {
       try {
+        const nextRetryCount = Number(row.status_check_count || 0) + 1;
+        await pool.execute(
+          `UPDATE transactions
+           SET status_check_count = ?,
+               last_status_check_at = NOW()
+           WHERE txn_id = ? AND status = 'PENDING'`,
+          [nextRetryCount, row.txn_id]
+        );
+
         const outcome = await checkVendorTransactionStatus(row, { source: 'cron' });
         if (outcome.settled || outcome.resolved_complaints > 0) {
           console.log(`[StatusCron] Processed ${row.txn_id}:`, outcome);
+        } else if (outcome.status === 'PENDING' && nextRetryCount >= maxRetries) {
+          await pool.execute(
+            `UPDATE transactions
+             SET manual_review_required = 1,
+                 status_msg = CONCAT(COALESCE(status_msg, ''), '|manual-review=max-retries-reached')
+             WHERE txn_id = ? AND status = 'PENDING' AND manual_review_required = 0`,
+            [row.txn_id]
+          );
+          console.warn(
+            `[StatusCron] Reached max retries (${maxRetries}) for ${row.txn_id}; flagged for manual Admin review.`
+          );
         }
       } catch (err) {
         console.error(`[StatusCron] Error checking ${row.txn_id}:`, err.message);
@@ -104,7 +166,10 @@ async function checkPendingComplaints() {
           continue;
         }
 
-        const outcome = await checkVendorTransactionStatus(row, { source: 'cron' });
+        const outcome = await checkVendorTransactionStatus(row, {
+          source: 'cron',
+          allowLateSuccessReDebit: true,
+        });
         if (outcome.settled || outcome.re_debited || outcome.resolved_complaints > 0) {
           console.log(`[ComplaintCron] Settled & auto-resolved ${row.txn_id}:`, outcome);
         }
@@ -144,7 +209,7 @@ function startStatusCron() {
   });
   emitCronHeartbeat();
   setInterval(emitCronHeartbeat, 30000);
-  console.log('Status check cron scheduled (txns every 1m, pending complaints every 5m)');
+  console.log('Status check cron scheduled (txns every 60s, pending complaints every 5m)');
   return { txnTask, complaintTask };
 }
 
@@ -153,6 +218,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  getStatusCheckConfig,
+  flagExpiredPendingForManualReview,
   checkVendorTransactionStatus,
   checkPendingTransactions,
   checkPendingComplaints,

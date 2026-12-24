@@ -1,27 +1,27 @@
 const axios = require('axios');
 const pool = require('../config/db');
-const {
-  finalizeTransaction,
-  autoResolvePendingComplaints,
-} = require('./settlement');
-const { processLateSuccessReDebit } = require('./reDebitService');
 const { getActivePrimaryVendor, resolveVendorUrl } = require('./vendorService');
+const {
+  normalizeCallbackStatus,
+  handleVendorCallbackUpdate,
+} = require('./vendorCallbackService');
 
 const FALLBACK_SUPPLIER_STATUS_URL =
   process.env.SUPPLIER_STATUS_URL || 'http://127.0.0.1:5001/api/supplier/status';
 
 /**
- * Query a transaction's vendor status endpoint, normalize to SUCCESS / FAILED / PENDING,
- * update the transactions row (with atomic wallet refund on FAILED),
- * and auto-resolve any linked PENDING complaints.
+ * Query a transaction's assigned vendor status endpoint, normalize to SUCCESS / FAILED / PENDING,
+ * and settle via the shared atomic vendor callback handler (with wallet refund on FAILED and
+ * auto-resolution of linked PENDING complaints).
  */
 async function checkVendorTransactionStatus(transaction, options = {}) {
   const source = options.source || 'auto';
+  const allowLateSuccessReDebit = Boolean(options.allowLateSuccessReDebit);
   let vendor = null;
 
   if (transaction?.vendor_id) {
     const [vendorRows] = await pool.execute(
-      `SELECT id, name, api_url, status_check_url, api_key
+      `SELECT id, name, vendor_code, api_url, status_check_url, api_key
        FROM vendors
        WHERE id = ?
        LIMIT 1`,
@@ -50,89 +50,32 @@ async function checkVendorTransactionStatus(transaction, options = {}) {
     timeout: 15000,
   });
 
-  const rawStatus = String(response.data?.status || '').trim().toUpperCase();
-  const normalizedStatus =
-    rawStatus === 'SUCCESS' || rawStatus === 'FAILED' ? rawStatus : 'PENDING';
+  const normalizedStatus = normalizeCallbackStatus(response.data?.status) || 'PENDING';
   const opTxnId = response.data?.op_txn_id || response.data?.op_ref_id || null;
   const vendorTxnId = response.data?.vendor_txn_id || response.data?.op_ref_id || null;
   const rawMessage = response.data?.message || JSON.stringify(response.data || {});
 
-  if (normalizedStatus === 'PENDING') {
-    return {
-      status: 'PENDING',
-      op_txn_id: opTxnId,
-      vendor_txn_id: vendorTxnId,
-      raw_message: rawMessage,
-      settled: false,
-      resolved_complaints: 0,
-    };
-  }
-
-  const traceNote = `|${source}-check=${normalizedStatus}${opTxnId ? ` ref=${opTxnId}` : ''}`;
-  const result = await finalizeTransaction(
-    transaction.txn_id,
-    normalizedStatus,
+  const outcome = await handleVendorCallbackUpdate({
+    txnIdentifier: transaction.txn_id,
+    status: normalizedStatus,
+    opRefId: opTxnId,
+    vendorTxnId,
     opTxnId,
-    ['PENDING', 'ACCEPTED'],
-    vendor?.id ?? transaction.vendor_id ?? null,
-    {
-      setResTime: true,
-      statusMsg: traceNote,
-      vendorTxnId,
-      opTxnId,
-      autoResolveComplaintsSource: source,
-    }
-  );
-
-  let resolvedComplaints = result.resolved_complaints || 0;
-  let reDebited = false;
-  let finalResultStatus = result.status || normalizedStatus;
-  let finalOpTxnId = opTxnId || result.op_txn_id || result.op_ref_id || null;
-
-  if (result.skipped && result.status === 'FAILED' && normalizedStatus === 'SUCCESS') {
-    const reDebitResult = await processLateSuccessReDebit(
-      transaction.txn_id,
-      opTxnId,
-      `Auto status-check (${source}) confirmed SUCCESS after FAILED`,
-      { vendorTxnId }
-    );
-    if (reDebitResult.re_debited) {
-      reDebited = true;
-      finalResultStatus = 'SUCCESS';
-      finalOpTxnId = reDebitResult.op_txn_id || finalOpTxnId;
-      resolvedComplaints = reDebitResult.resolved_complaints || 0;
-      return {
-        status: finalResultStatus,
-        op_txn_id: finalOpTxnId,
-        vendor_txn_id: vendorTxnId,
-        raw_message: rawMessage,
-        settled: true,
-        re_debited: true,
-        wallet_before: reDebitResult.wallet_before,
-        wallet_after: reDebitResult.wallet_after,
-        is_negative_balance: reDebitResult.is_negative_balance,
-        resolved_complaints: resolvedComplaints,
-      };
-    }
-  }
-
-  if (result.skipped && (result.status === 'SUCCESS' || result.status === 'FAILED')) {
-    resolvedComplaints = await autoResolvePendingComplaints(
-      transaction.txn_id,
-      result.status,
-      opTxnId || result.op_txn_id || result.op_ref_id,
-      source
-    );
-  }
+    vendorId: vendor?.id ?? transaction.vendor_id ?? null,
+    source: `${source}-check`,
+    rawMessage,
+    allowLateSuccessReDebit,
+  });
 
   return {
-    status: finalResultStatus,
-    op_txn_id: finalOpTxnId,
-    vendor_txn_id: vendorTxnId,
+    status: outcome.status || normalizedStatus,
+    op_txn_id: outcome.op_txn_id || opTxnId,
+    vendor_txn_id: outcome.vendor_txn_id || vendorTxnId,
     raw_message: rawMessage,
-    settled: Boolean(result.updated),
-    re_debited: reDebited,
-    resolved_complaints: resolvedComplaints,
+    settled: Boolean(outcome.settled || outcome.updated),
+    re_debited: Boolean(outcome.re_debited),
+    refunded: Boolean(outcome.refunded),
+    resolved_complaints: outcome.resolved_complaints || 0,
   };
 }
 

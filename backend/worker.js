@@ -28,10 +28,13 @@ const PRE_SEND_ERROR_CODES = new Set([
   'EAI_AGAIN',
   'ERR_BAD_URL',
   'ERR_INVALID_URL',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
 ]);
 
+// Response-read timeouts occur after bytes may already have been accepted by the vendor;
+// keep them PENDING so statusCron verifies rather than double-recharging.
 const TIMEOUT_ERROR_CODES = new Set([
-  'ETIMEDOUT',
   'ECONNABORTED',
   'UND_ERR_HEADERS_TIMEOUT',
   'UND_ERR_BODY_TIMEOUT',
@@ -273,20 +276,12 @@ async function callSupplier(payload) {
       continue;
     }
 
-    // Vendor returned FAILED -> inspect stop_route_messages keyword rules
     const matchedRule = await matchStopRouteMessage(
       vendor.id,
       attempt.rawMessage || attempt.statusMsg
     );
 
-    if (!matchedRule) {
-      return {
-        ...attempt,
-        statusMsg: traceSegments.join(' | '),
-      };
-    }
-
-    if (matchedRule.action === 'STOP_ROUTE') {
+    if (matchedRule?.action === 'STOP_ROUTE') {
       traceSegments.push(`[STOP_ROUTE: ${matchedRule.match_keyword}]`);
       return {
         ...attempt,
@@ -295,35 +290,28 @@ async function callSupplier(payload) {
       };
     }
 
-    if (matchedRule.action === 'DISABLE_VENDOR') {
+    if (matchedRule?.action === 'DISABLE_VENDOR') {
       await disableVendorOnStopRule(vendor.id, payload.operator, matchedRule.match_keyword).catch(
         () => {}
       );
-      if (!nextVendor) {
-        return {
-          ...attempt,
-          status: 'FAILED',
-          statusMsg: traceSegments.join(' | '),
-        };
-      }
-      continue;
-    }
-
-    if (matchedRule.action === 'AUTO_FAILOVER') {
+    } else if (matchedRule?.action === 'AUTO_FAILOVER') {
       await logKeywordFailoverAlert(
         payload.operator,
         vendor.id,
         nextVendor?.id || null,
         matchedRule.match_keyword
       ).catch(() => {});
-      if (!nextVendor) {
-        return {
-          ...attempt,
-          status: 'FAILED',
-          statusMsg: traceSegments.join(' | '),
-        };
-      }
     }
+
+    if (nextVendor) {
+      continue;
+    }
+
+    return {
+      ...attempt,
+      status: 'FAILED',
+      statusMsg: traceSegments.join(' | '),
+    };
   }
 
   const lastVendor = plan.candidates[plan.candidates.length - 1] || null;
