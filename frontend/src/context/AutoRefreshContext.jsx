@@ -3,7 +3,7 @@ import { useAuth } from './AuthContext';
 
 const ENABLED_STORAGE_KEY = 'autoRefreshEnabled';
 const INTERVAL_STORAGE_KEY = 'autoRefreshInterval';
-const ALLOWED_INTERVALS = [10, 30, 60];
+const ALLOWED_INTERVALS = [10, 15, 30, 60];
 
 const AutoRefreshContext = createContext(null);
 
@@ -61,6 +61,9 @@ export function AutoRefreshProvider({ children }) {
     }
 
     const timerId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       if (secondsLeftRef.current <= 1) {
         secondsLeftRef.current = autoRefreshInterval;
         setSecondsLeft(autoRefreshInterval);
@@ -71,7 +74,24 @@ export function AutoRefreshProvider({ children }) {
       }
     }, 1000);
 
-    return () => clearInterval(timerId);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        secondsLeftRef.current = autoRefreshInterval;
+        setSecondsLeft(autoRefreshInterval);
+        setRefreshEvent((prev) => ({ tick: prev.tick + 1, manual: false }));
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(timerId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [autoRefreshEnabled, autoRefreshInterval, user]);
 
   const setAutoRefreshInterval = useCallback((nextValue) => {

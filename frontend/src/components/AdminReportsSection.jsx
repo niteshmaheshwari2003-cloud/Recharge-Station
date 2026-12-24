@@ -85,8 +85,8 @@ export default function AdminReportsSection({
             ? `Auto-Check for #${complaint.id} (${complaint.txn_id}): vendor still PENDING.`
             : `Auto-Check for #${complaint.id} (${complaint.txn_id}): ${outcomeStatus} — complaint ${data.complaint?.status}.`,
       });
-      await fetchComplaints();
-      onDataUpdated?.();
+      await fetchComplaints(null, true);
+      await onDataUpdated?.();
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Auto-check failed') });
     } finally {
@@ -112,6 +112,13 @@ export default function AdminReportsSection({
 
   useEffect(() => {
     if ((refreshEvent.tick > 0 || refreshKey > 0) && activeSubTab === 'complaints') {
+      if (
+        !refreshEvent.manual &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
       fetchComplaints(null, !refreshEvent.manual);
     }
   }, [refreshEvent, refreshKey, activeSubTab, fetchComplaints]);
@@ -374,6 +381,7 @@ export default function AdminReportsSection({
                                       mobile: c.customer_no,
                                       operator: c.operator,
                                       amount: c.amount,
+                                      status: c.rc_status,
                                       reason: c.reason,
                                     })
                                   }
@@ -462,8 +470,8 @@ export default function AdminReportsSection({
         onClose={() => setManualTarget(null)}
         onSuccess={async (msg) => {
           onBanner?.({ type: 'success', text: msg });
-          await fetchComplaints();
-          onDataUpdated?.();
+          await fetchComplaints(null, true);
+          await onDataUpdated?.();
         }}
         onError={(errMsg) => onBanner?.({ type: 'error', text: errMsg })}
       />
@@ -471,10 +479,16 @@ export default function AdminReportsSection({
       <ManualComplaintModal
         isOpen={manualComplaintOpen}
         onClose={() => setManualComplaintOpen(false)}
-        onSuccess={async (msg) => {
+        onSuccess={async (msg, createdComplaint) => {
           onBanner?.({ type: 'success', text: msg });
-          await fetchComplaints();
-          onDataUpdated?.();
+          if (createdComplaint?.id) {
+            setComplaints((prev) => {
+              const filtered = prev.filter((item) => item.id !== createdComplaint.id);
+              return [createdComplaint, ...filtered];
+            });
+          }
+          await fetchComplaints(null, true);
+          await onDataUpdated?.();
         }}
         onError={(errMsg) => onBanner?.({ type: 'error', text: errMsg })}
       />

@@ -35,7 +35,7 @@ export default function ManualComplaintModal({
         c?.status === 'RESOLVED'
           ? ` — auto-resolved (${c.admin_remark || c.rc_status})`
           : ' — queued as PENDING';
-      onSuccess?.(`Manual complaint #${c?.id} created for ${c?.txn_id}${autoNote}.`);
+      onSuccess?.(`Manual complaint #${c?.id} created for ${c?.txn_id}${autoNote}.`, c);
       onClose?.();
     } catch (err) {
       onError?.(getApiErrorMessage(err, 'Failed to raise manual complaint'));

@@ -73,9 +73,22 @@ export default function RetailerDashboard() {
 
   useEffect(() => {
     if (refreshEvent.tick > 0) {
-      loadData(true, false);
+      if (
+        !refreshEvent.manual &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      loadData(true, refreshEvent.manual);
     }
   }, [refreshEvent, loadData]);
+
+  useEffect(() => {
+    if (activeTab === 'complaints') {
+      loadData(true, false);
+    }
+  }, [activeTab, loadData]);
 
   const pendingComplaintsCount = useMemo(
     () => complaints.filter((c) => c.status === 'PENDING').length,
@@ -161,13 +174,19 @@ export default function RetailerDashboard() {
         txn_id: complaintTxn.txn_id,
         reason: complaintReason,
       });
+      if (data.complaint?.id) {
+        setComplaints((prev) => {
+          const filtered = prev.filter((item) => item.id !== data.complaint.id);
+          return [data.complaint, ...filtered];
+        });
+      }
       setBanner({
         type: 'success',
         text: `Complaint #${data.complaint.id} raised for ${complaintTxn.txn_id}.`,
       });
       setComplaintTxn(null);
       setComplaintReason('');
-      await loadData(true);
+      await loadData(true, true);
     } catch (err) {
       setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to raise complaint') });
     } finally {
@@ -370,7 +389,7 @@ export default function RetailerDashboard() {
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900">My Complaints</h2>
-            <AutoRefreshControl onManualRefresh={() => loadData(true)} refreshing={refreshing} />
+            <AutoRefreshControl refreshing={refreshing} />
           </div>
           {loading ? (
             <div className="py-10 text-center text-sm text-slate-500">Loading complaints...</div>

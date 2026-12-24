@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { useAutoRefresh } from '../context/AutoRefreshContext';
+import AutoRefreshControl from './AutoRefreshControl';
 import StatusBadge from './StatusBadge';
 import ManualActionModal from './ManualActionModal';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
 export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpdated, onBanner }) {
+  const { refreshEvent } = useAutoRefresh();
   const [txnId, setTxnId] = useState('');
   const [wrongId, setWrongId] = useState('');
   const [rightId, setRightId] = useState('');
@@ -16,25 +19,41 @@ export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpd
   const [checkingId, setCheckingId] = useState(null);
   const [manualTarget, setManualTarget] = useState(null);
 
-  const fetchDisputes = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [listRes, countRes] = await Promise.all([
-        client.get('/admin/complaints', { params: { search: 'DTH Wrong-to-Right' } }),
-        client.get('/admin/complaints/pending-count'),
-      ]);
-      setDisputes(listRes.data.complaints || []);
-      onPendingCountChange?.(Number(countRes.data.pending_count || 0));
-    } catch (err) {
-      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load DTH disputes') });
-    } finally {
-      setLoading(false);
-    }
-  }, [onPendingCountChange, onBanner]);
+  const fetchDisputes = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [listRes, countRes] = await Promise.all([
+          client.get('/admin/complaints', { params: { search: 'DTH Wrong-to-Right' } }),
+          client.get('/admin/complaints/pending-count'),
+        ]);
+        setDisputes(listRes.data.complaints || []);
+        onPendingCountChange?.(Number(countRes.data.pending_count || 0));
+      } catch (err) {
+        onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load DTH disputes') });
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [onPendingCountChange, onBanner]
+  );
 
   useEffect(() => {
-    fetchDisputes();
+    fetchDisputes(false);
   }, [fetchDisputes]);
+
+  useEffect(() => {
+    if (refreshEvent.tick > 0) {
+      if (
+        !refreshEvent.manual &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      fetchDisputes(!refreshEvent.manual);
+    }
+  }, [refreshEvent, fetchDisputes]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -57,8 +76,8 @@ export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpd
       setWrongId('');
       setRightId('');
       setNote('');
-      await fetchDisputes();
-      onDataUpdated?.();
+      await fetchDisputes(true);
+      await onDataUpdated?.();
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to submit DTH dispute') });
     } finally {
@@ -74,8 +93,8 @@ export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpd
         type: data.outcome?.status === 'PENDING' ? 'error' : 'success',
         text: `Auto-Check #${c.id}: ${data.outcome?.status || data.complaint?.status}`,
       });
-      await fetchDisputes();
-      onDataUpdated?.();
+      await fetchDisputes(true);
+      await onDataUpdated?.();
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Auto-check failed') });
     } finally {
@@ -151,9 +170,12 @@ export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpd
       </div>
 
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900">DTH Wrong-to-Right Disputes</h3>
-          <span className="text-xs text-slate-500">{disputes.length} record(s)</span>
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <h3 className="text-sm font-bold text-slate-900">DTH Wrong-to-Right Disputes</h3>
+            <span className="text-xs text-slate-500">{disputes.length} record(s)</span>
+          </div>
+          <AutoRefreshControl refreshing={loading} />
         </div>
 
         {loading ? (
@@ -241,8 +263,8 @@ export default function AdminDthDisputeSection({ onPendingCountChange, onDataUpd
         onClose={() => setManualTarget(null)}
         onSuccess={async (msg) => {
           onBanner?.({ type: 'success', text: msg });
-          await fetchDisputes();
-          onDataUpdated?.();
+          await fetchDisputes(true);
+          await onDataUpdated?.();
         }}
         onError={(errMsg) => onBanner?.({ type: 'error', text: errMsg })}
       />
