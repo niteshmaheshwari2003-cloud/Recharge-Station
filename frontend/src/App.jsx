@@ -38,7 +38,7 @@ export default function App() {
               }
             />
             <Route
-              path="/retailer"
+              path="/retailer/*"
               element={
                 <ProtectedRoute allowedRole="RETAILER">
                   <RetailerDashboard />

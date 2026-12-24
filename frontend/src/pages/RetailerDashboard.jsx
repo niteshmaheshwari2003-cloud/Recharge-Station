@@ -1,30 +1,68 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from '../components/AutoRefreshControl';
 import DashboardLayout from '../components/DashboardLayout';
 import TransactionsTable from '../components/TransactionsTable';
-import InvoicesTable from '../components/InvoicesTable';
 import StatusBadge from '../components/StatusBadge';
 import RetailerFundsSection from '../components/RetailerFundsSection';
 import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import RetailerWhatsAppSection from '../components/RetailerWhatsAppSection';
 import TwoFactorSettingsSection from '../components/TwoFactorSettingsSection';
+import RetailerRechargeReportSection from '../components/retailer/RetailerRechargeReportSection';
+import RetailerCommissionReportSection from '../components/retailer/RetailerCommissionReportSection';
+import RetailerWalletLedgerSection from '../components/retailer/RetailerWalletLedgerSection';
+import RetailerDayBookSection from '../components/retailer/RetailerDayBookSection';
+import RetailerInvoicesReceiptsSection from '../components/retailer/RetailerInvoicesReceiptsSection';
 import { CIRCLES, OPERATORS } from '../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
+
+const RETAILER_PATH_BY_TAB = {
+  recharge: '/retailer',
+  'report-recharges': '/retailer/reports/recharges',
+  'report-commission': '/retailer/reports/commission',
+  'report-ledger': '/retailer/reports/ledger',
+  'report-daybook': '/retailer/reports/daybook',
+  invoices: '/retailer/reports/invoices',
+  'api-settings': '/retailer/api-settings',
+};
+
+const RETAILER_TAB_BY_PATH = Object.fromEntries(
+  Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
+);
 
 export default function RetailerDashboard() {
   const { user, refreshUser, logout } = useAuth();
   const { refreshEvent } = useAutoRefresh();
-  const [activeTab, setActiveTab] = useState('recharge');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState(
+    () => RETAILER_TAB_BY_PATH[location.pathname] || 'recharge'
+  );
   const [transactions, setTransactions] = useState([]);
   const [complaints, setComplaints] = useState([]);
-  const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [walletRefreshKey, setWalletRefreshKey] = useState(0);
-  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const matchedTab = RETAILER_TAB_BY_PATH[location.pathname];
+    if (matchedTab) {
+      setActiveTab(matchedTab);
+    }
+  }, [location.pathname]);
+
+  function handleTabChange(nextTab) {
+    setActiveTab(nextTab);
+    const targetPath = RETAILER_PATH_BY_TAB[nextTab];
+    if (targetPath && location.pathname !== targetPath) {
+      navigate(targetPath);
+    } else if (!targetPath && location.pathname !== '/retailer') {
+      navigate('/retailer');
+    }
+  }
 
   // Recharge form state
   const [mobile, setMobile] = useState('');
@@ -45,15 +83,13 @@ export default function RetailerDashboard() {
       else setLoading(true);
 
       try {
-        const [, txnsRes, complaintsRes, invoicesRes] = await Promise.all([
+        const [, txnsRes, complaintsRes] = await Promise.all([
           refreshUser(),
           client.get('/transactions', { params: { limit: 100 } }),
           client.get('/complaints'),
-          client.get('/invoices'),
         ]);
         setTransactions(txnsRes.data.transactions || []);
         setComplaints(complaintsRes.data.complaints || []);
-        setInvoices(invoicesRes.data.invoices || []);
         if (bumpWallet) {
           setWalletRefreshKey((k) => k + 1);
         }
@@ -104,8 +140,13 @@ export default function RetailerDashboard() {
         id: 'account',
         label: 'Account',
         items: [
-          { id: 'invoices', label: 'My GST Invoices' },
-          { id: 'docs', label: 'API Docs' },
+          { id: 'report-recharges', label: 'Recharge Report' },
+          { id: 'report-commission', label: 'Commission Report' },
+          { id: 'report-ledger', label: 'Wallet Ledger' },
+          { id: 'report-daybook', label: 'DayBook / Daily Summary' },
+          { id: 'invoices', label: 'GST Invoices & Receipts' },
+          { id: 'acc-div', divider: true },
+          { id: 'api-settings', label: 'API & Webhook Settings' },
         ],
       },
       {
@@ -122,17 +163,6 @@ export default function RetailerDashboard() {
     ],
     [pendingComplaintsCount, logout]
   );
-
-  async function handleCopyApiKey() {
-    if (!user?.api_key) return;
-    try {
-      await navigator.clipboard.writeText(user.api_key);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setBanner({ type: 'error', text: 'Clipboard copy not permitted by browser.' });
-    }
-  }
 
   async function handleRecharge(e) {
     e.preventDefault();
@@ -200,10 +230,10 @@ export default function RetailerDashboard() {
       subtitle="Submit instant recharges, raise disputes, and download GST invoices"
       navGroups={retailerNavGroups}
       activeTab={activeTab}
-      onTabChange={setActiveTab}
-      onBrandClick={() => setActiveTab('recharge')}
-      onWalletClick={() => setActiveTab('funds')}
-      onCreditClick={() => setActiveTab('funds')}
+      onTabChange={handleTabChange}
+      onBrandClick={() => handleTabChange('recharge')}
+      onWalletClick={() => handleTabChange('funds')}
+      onCreditClick={() => handleTabChange('funds')}
       walletRefreshKey={walletRefreshKey}
       onRefresh={() => loadData(true)}
       refreshing={refreshing}
@@ -217,22 +247,37 @@ export default function RetailerDashboard() {
           <div className="mt-1 text-xs text-slate-500">Account: {user?.email || user?.name}</div>
         </div>
 
-        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">Your API Key</div>
-          <div className="mt-2 flex items-center gap-2">
-            <code className="flex-1 truncate rounded-lg bg-slate-100 px-3 py-2 text-xs font-mono text-slate-800">
-              {user?.api_key || '-'}
-            </code>
+        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="text-xs font-semibold uppercase text-slate-500">
+              Account Reports & Developer API
+            </div>
+            <div className="mt-1.5 text-sm font-semibold text-slate-800">
+              {user?.company_name || user?.name || 'Retailer Account'}
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={handleCopyApiKey}
-              className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 shrink-0"
+              onClick={() => handleTabChange('report-recharges')}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
-              {copied ? 'Copied!' : 'Copy'}
+              Recharge Report
             </button>
-          </div>
-          <div className="mt-1.5 text-xs text-slate-500">
-            Send as <code className="font-mono">x-api-key</code> header for direct API calls.
+            <button
+              type="button"
+              onClick={() => handleTabChange('report-ledger')}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Wallet Ledger
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('api-settings')}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              API & Webhook Settings
+            </button>
           </div>
         </div>
       </div>
@@ -440,16 +485,19 @@ export default function RetailerDashboard() {
 
       {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}
 
-      {activeTab === 'invoices' && (
-        <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-slate-900">My GST Invoices</h2>
-          </div>
-          <div className="p-2">
-            <InvoicesTable invoices={invoices} loading={loading} />
-          </div>
-        </div>
+      {activeTab === 'report-recharges' && (
+        <RetailerRechargeReportSection onBanner={setBanner} />
       )}
+
+      {activeTab === 'report-commission' && (
+        <RetailerCommissionReportSection onBanner={setBanner} />
+      )}
+
+      {activeTab === 'report-ledger' && <RetailerWalletLedgerSection onBanner={setBanner} />}
+
+      {activeTab === 'report-daybook' && <RetailerDayBookSection onBanner={setBanner} />}
+
+      {activeTab === 'invoices' && <RetailerInvoicesReceiptsSection onBanner={setBanner} />}
 
       {(activeTab === 'docs' || activeTab === 'api-settings') && (
         <RetailerApiDocsSection apiKey={user?.api_key} onBanner={setBanner} />

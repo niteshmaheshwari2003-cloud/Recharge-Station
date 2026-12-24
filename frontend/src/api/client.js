@@ -96,4 +96,30 @@ export async function downloadProfitRoiCsv(params = {}) {
   );
 }
 
+export async function downloadRetailerRechargesCsv(params = {}) {
+  const response = await client.get('/retailer/reports/recharges/export', {
+    params,
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'text/csv;charset=utf-8;',
+    'retailer-recharge-report.csv',
+    response.headers['content-disposition']
+  );
+}
+
+export async function downloadRetailerLedgerCsv(params = {}) {
+  const response = await client.get('/retailer/reports/ledger/export', {
+    params,
+    responseType: 'blob',
+  });
+  triggerBlobDownload(
+    response.data,
+    'text/csv;charset=utf-8;',
+    'retailer-wallet-ledger.csv',
+    response.headers['content-disposition']
+  );
+}
+
 export default client;

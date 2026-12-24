@@ -8,6 +8,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
   const [regenerating, setRegenerating] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [copiedId, setCopiedId] = useState('');
+  const [newIpInput, setNewIpInput] = useState('');
   const [settings, setSettings] = useState({
     api_key: legacyApiKey || '',
     whitelisted_ips: '',
@@ -82,6 +83,26 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
     } catch {
       onBanner?.({ type: 'error', text: 'Clipboard copy not permitted by browser.' });
     }
+  }
+
+  const parsedIps = String(settings.whitelisted_ips || '')
+    .split(',')
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+
+  function handleAddIpToList() {
+    const candidate = newIpInput.trim();
+    if (!candidate) return;
+    if (!parsedIps.includes(candidate)) {
+      const next = [...parsedIps, candidate].join(', ');
+      setSettings((s) => ({ ...s, whitelisted_ips: next }));
+    }
+    setNewIpInput('');
+  }
+
+  function handleRemoveIpFromList(ipToRemove) {
+    const next = parsedIps.filter((ip) => ip !== ipToRemove).join(', ');
+    setSettings((s) => ({ ...s, whitelisted_ips: next }));
   }
 
   const liveKey = settings.api_key || 'YOUR_API_KEY';
@@ -329,20 +350,64 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
             <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Whitelisted IPs (Comma-separated IPv4 / IPv6)
+                  Allowed IP Whitelist (Comma-separated IPv4 / IPv6)
                 </label>
-                <input
-                  type="text"
-                  value={settings.whitelisted_ips}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, whitelisted_ips: e.target.value }))
-                  }
-                  placeholder="103.21.124.5, 192.168.1.1"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={settings.whitelisted_ips}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, whitelisted_ips: e.target.value }))
+                    }
+                    placeholder="103.21.124.5, 192.168.1.1"
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="text"
+                    value={newIpInput}
+                    onChange={(e) => setNewIpInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddIpToList();
+                      }
+                    }}
+                    placeholder="Add single IP (e.g. 103.21.124.5)"
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddIpToList}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    + Add IP
+                  </button>
+                </div>
+                {parsedIps.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {parsedIps.map((ip) => (
+                      <span
+                        key={ip}
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-mono font-semibold text-indigo-800"
+                      >
+                        {ip}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveIpFromList(ip)}
+                          className="ml-0.5 text-indigo-500 hover:text-rose-600 font-bold"
+                          title={`Remove ${ip}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <p className="mt-1 text-[11px] text-slate-500">
                   Leave empty to allow requests from any IP (localhost is always permitted in local
-                  dev).
+                  dev). Click Save Settings after modifying IPs.
                 </p>
               </div>
 
