@@ -16,6 +16,10 @@ import RetailerCommissionReportSection from '../components/retailer/RetailerComm
 import RetailerWalletLedgerSection from '../components/retailer/RetailerWalletLedgerSection';
 import RetailerDayBookSection from '../components/retailer/RetailerDayBookSection';
 import RetailerInvoicesReceiptsSection from '../components/retailer/RetailerInvoicesReceiptsSection';
+import {
+  RetailerQuickPanels,
+  RetailerSummaryCards,
+} from '../components/retailer/RetailerDashboardSummary';
 import { CIRCLES, OPERATORS } from '../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
@@ -77,6 +81,28 @@ export default function RetailerDashboard() {
   const [complaintReason, setComplaintReason] = useState('');
   const [raisingComplaint, setRaisingComplaint] = useState(false);
 
+  // Dashboard summary state
+  const [summaryRange, setSummaryRange] = useState('today');
+  const [summaryData, setSummaryData] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+
+  const loadSummary = useCallback(
+    async (targetRange = summaryRange, silent = false) => {
+      if (!silent) setSummaryLoading(true);
+      try {
+        const { data } = await client.get('/retailer/dashboard-summary', {
+          params: { range: targetRange },
+        });
+        setSummaryData(data);
+      } catch {
+        // Keep existing summary if silent poll fails
+      } finally {
+        if (!silent) setSummaryLoading(false);
+      }
+    },
+    [summaryRange]
+  );
+
   const loadData = useCallback(
     async (isRefresh = false, bumpWallet = true) => {
       if (isRefresh) setRefreshing(true);
@@ -87,6 +113,7 @@ export default function RetailerDashboard() {
           refreshUser(),
           client.get('/transactions', { params: { limit: 100 } }),
           client.get('/complaints'),
+          loadSummary(summaryRange, isRefresh),
         ]);
         setTransactions(txnsRes.data.transactions || []);
         setComplaints(complaintsRes.data.complaints || []);
@@ -100,8 +127,12 @@ export default function RetailerDashboard() {
         setRefreshing(false);
       }
     },
-    [refreshUser]
+    [refreshUser, loadSummary, summaryRange]
   );
+
+  useEffect(() => {
+    loadSummary(summaryRange, false);
+  }, [summaryRange, loadSummary]);
 
   useEffect(() => {
     loadData(false, false);
@@ -296,6 +327,14 @@ export default function RetailerDashboard() {
 
       {activeTab === 'recharge' && (
         <div className="space-y-6">
+          <RetailerSummaryCards
+            summary={summaryData}
+            range={summaryRange}
+            onRangeChange={(nextRange) => setSummaryRange(nextRange)}
+            loading={summaryLoading}
+            onNavigateTab={handleTabChange}
+          />
+
           <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm">
             <h2 className="text-sm font-bold text-slate-900 mb-4">New Mobile Recharge</h2>
             <form
@@ -373,6 +412,8 @@ export default function RetailerDashboard() {
               </div>
             </form>
           </div>
+
+          <RetailerQuickPanels summary={summaryData} onNavigateTab={handleTabChange} />
 
           <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">

@@ -861,4 +861,190 @@ router.get('/reports/receipts', async (req, res) => {
   }
 });
 
+// ============================================================================
+// 6. RETAILER DASHBOARD SUMMARY (BALANCE, PURCHASE & COMMISSION)
+// ============================================================================
+function getDashboardRangeStart(rangeKey) {
+  const today = getTodayIstDate();
+  if (rangeKey === 'all') return null;
+
+  let daysBack = 0;
+  if (rangeKey === '7d') daysBack = 6;
+  else if (rangeKey === '30d') daysBack = 29;
+
+  if (daysBack === 0) {
+    return `${today} 00:00:00`;
+  }
+
+  const [y, m, d] = today.split('-').map(Number);
+  const startYmd = new Date(Date.UTC(y, m - 1, d - daysBack)).toISOString().slice(0, 10);
+  return `${startYmd} 00:00:00`;
+}
+
+router.get('/dashboard-summary', async (req, res) => {
+  const rawRange = String(req.query.range || 'today').trim().toLowerCase();
+  const range = ['today', '7d', '30d', 'all'].includes(rawRange) ? rawRange : 'today';
+  const startDt = getDashboardRangeStart(range);
+
+  try {
+    const [
+      [userRows],
+      [txnRows],
+      [loadSumRows],
+      [beforeRows],
+      [firstInRangeRows],
+      [slabRows],
+      [fundRows],
+      [vanRows],
+      [adminLoadRows],
+    ] = await Promise.all([
+      pool.execute('SELECT wallet_balance FROM users WHERE id = ? LIMIT 1', [req.user.id]),
+      pool.execute(
+        `SELECT SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END), 0) AS total_recharge_sales,
+                SUM(CASE WHEN status IN ('PENDING', 'ACCEPTED') THEN 1 ELSE 0 END) AS pending_count,
+                COALESCE(SUM(CASE WHEN status IN ('PENDING', 'ACCEPTED') THEN amount ELSE 0 END), 0) AS total_pending_amount,
+                SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed_count,
+                COALESCE(SUM(CASE WHEN status = 'FAILED' THEN amount ELSE 0 END), 0) AS total_failed_refunded,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN COALESCE(NULLIF(user_comm, 0), retailer_comm_amount, 0) ELSE 0 END), 0) AS total_commission_earned
+         FROM transactions
+         WHERE user_id = ?
+           ${startDt ? 'AND created_at >= ?' : ''}`,
+        startDt ? [req.user.id, startDt] : [req.user.id]
+      ),
+      pool.execute(
+        `SELECT COALESCE(SUM(CASE
+                  WHEN txn_type IN ('FUND_LOAD', 'VAN_LOAD', 'CREDIT_GIVEN')
+                    OR (type = 'CREDIT' AND txn_id IS NULL)
+                  THEN amount ELSE 0 END), 0) AS total_wallet_loaded
+         FROM wallet_ledger
+         WHERE user_id = ?
+           ${startDt ? 'AND created_at >= ?' : ''}`,
+        startDt ? [req.user.id, startDt] : [req.user.id]
+      ),
+      startDt
+        ? pool.execute(
+            `SELECT closing_balance
+             FROM wallet_ledger
+             WHERE user_id = ? AND created_at < ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1`,
+            [req.user.id, startDt]
+          )
+        : Promise.resolve([[]]),
+      pool.execute(
+        `SELECT opening_balance
+         FROM wallet_ledger
+         WHERE user_id = ?
+           ${startDt ? 'AND created_at >= ?' : ''}
+         ORDER BY created_at ASC, id ASC
+         LIMIT 1`,
+        startDt ? [req.user.id, startDt] : [req.user.id]
+      ),
+      pool.execute(
+        'SELECT operator_code, commission_percent, updated_at FROM operator_margins ORDER BY operator_code ASC'
+      ),
+      pool
+        .execute(
+          `SELECT id, amount, payment_mode, utr_number, status, approved_at, created_at
+           FROM fund_requests
+           WHERE user_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT 5`,
+          [req.user.id]
+        )
+        .catch(() => [[]]),
+      pool
+        .execute(
+          `SELECT id, van_number, utr, mode, amount, created_at
+           FROM van_transactions
+           WHERE user_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT 5`,
+          [req.user.id]
+        )
+        .catch(() => [[]]),
+      pool
+        .execute(
+          `SELECT id, amount, txn_type, remark, created_at
+           FROM wallet_ledger
+           WHERE user_id = ?
+             AND type = 'CREDIT'
+             AND txn_id IS NULL
+             AND (txn_type IS NULL OR txn_type NOT IN ('FUND_LOAD', 'VAN_LOAD'))
+           ORDER BY created_at DESC, id DESC
+           LIMIT 5`,
+          [req.user.id]
+        )
+        .catch(() => [[]]),
+    ]);
+
+    const currentWalletBalance = round2(userRows[0]?.wallet_balance || 0);
+    const creditDues = currentWalletBalance < 0 ? round2(Math.abs(currentWalletBalance)) : 0;
+    const agg = txnRows[0] || {};
+    const openingBalance =
+      beforeRows.length > 0
+        ? round2(beforeRows[0].closing_balance)
+        : firstInRangeRows.length > 0
+        ? round2(firstInRangeRows[0].opening_balance)
+        : currentWalletBalance;
+    const closingBalance = currentWalletBalance;
+
+    const combinedLoads = [
+      ...(Array.isArray(fundRows) ? fundRows : []).map((f) => ({
+        id: `fr-${f.id}`,
+        date: f.approved_at || f.created_at,
+        amount: round2(f.amount),
+        mode: f.payment_mode || 'IMPS',
+        utr_ref: f.utr_number,
+        status: f.status,
+      })),
+      ...(Array.isArray(vanRows) ? vanRows : []).map((v) => ({
+        id: `van-${v.id}`,
+        date: v.created_at,
+        amount: round2(v.amount),
+        mode: v.mode || 'VAN',
+        utr_ref: v.utr,
+        status: 'APPROVED',
+      })),
+      ...(Array.isArray(adminLoadRows) ? adminLoadRows : []).map((a) => ({
+        id: `adm-${a.id}`,
+        date: a.created_at,
+        amount: round2(a.amount),
+        mode: a.txn_type === 'CREDIT_GIVEN' ? 'CREDIT' : 'ADMIN',
+        utr_ref: `LED-${a.id}`,
+        status: 'APPROVED',
+      })),
+    ]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, 5);
+
+    return res.status(200).json({
+      status: 'OK',
+      range,
+      currentWalletBalance,
+      creditDues,
+      totalWalletLoaded: round2(loadSumRows[0]?.total_wallet_loaded),
+      totalRechargeSales: round2(agg.total_recharge_sales),
+      successCount: Number(agg.success_count || 0),
+      totalPendingAmount: round2(agg.total_pending_amount),
+      pendingCount: Number(agg.pending_count || 0),
+      totalFailedRefunded: round2(agg.total_failed_refunded),
+      failedCount: Number(agg.failed_count || 0),
+      totalCommissionEarned: round2(agg.total_commission_earned),
+      openingBalance,
+      closingBalance,
+      recentWalletLoads: combinedLoads,
+      myCommissionSlabs: slabRows.map((s) => ({
+        operator_code: s.operator_code,
+        commission_percent: round2(s.commission_percent),
+        margin_type: 'PERCENT',
+      })),
+    });
+  } catch (err) {
+    console.error('Retailer dashboard summary error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
 module.exports = router;

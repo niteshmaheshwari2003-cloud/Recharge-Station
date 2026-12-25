@@ -56,6 +56,7 @@ app.use('/api/v1/admin', adminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/v1/retailer', retailerReportRoutes);
+app.use('/api/retailer', retailerReportRoutes);
 app.use('/api/v1/admin', analyticsRoutes);
 app.use('/api/v1/admin', switchRoutes);
 app.use('/api/v1/admin/settings', settingsRoutes);
