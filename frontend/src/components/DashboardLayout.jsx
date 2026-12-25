@@ -284,8 +284,9 @@ export default function DashboardLayout({
     isB2bHeader && openMenuId ? topItems.find((g) => g.id === openMenuId && g.items?.length) : null;
 
   function renderWalletBadges(compact = false) {
+    const showCreditPill = isAdmin || hasCreditOrDues;
     return (
-      <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -301,40 +302,42 @@ export default function DashboardLayout({
                 } — Click to open Users & Wallet`
               : 'Live Wallet Balance — Click to open Add Money / Fund Request'
           }
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
             walletIsNegative
               ? 'border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
               : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
           }`}
         >
-          <span className="text-[10px] uppercase tracking-wide opacity-85">
+          <span className="text-[11px] font-medium opacity-90">
             {compact ? 'Bal:' : 'Wallet:'}
           </span>
           <span className="font-mono font-bold">{formatINR(walletDisplayValue)}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setOpenMenuId(null);
-            onCreditClick?.();
-          }}
-          title={
-            isAdmin
-              ? 'Total Retailer Credit / Negative Dues — Click to inspect Dues'
-              : 'Credit Limit / Negative Dues — Click to open Add Money'
-          }
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-            hasCreditOrDues
-              ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-              : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
-          }`}
-        >
-          <span className="text-[10px] uppercase tracking-wide opacity-85">
-            {compact ? 'Dues:' : 'Credit / Dues:'}
-          </span>
-          <span className="font-mono font-bold">{formatINR(creditDisplayValue)}</span>
-        </button>
+        {showCreditPill && (
+          <button
+            type="button"
+            onClick={() => {
+              setOpenMenuId(null);
+              onCreditClick?.();
+            }}
+            title={
+              isAdmin
+                ? 'Total Retailer Credit / Negative Dues — Click to inspect Dues'
+                : 'Credit / Negative Dues — Click to open Add Money'
+            }
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+              hasCreditOrDues
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            <span className="text-[10px] uppercase tracking-wide opacity-85">
+              {compact ? 'Dues:' : 'Dues:'}
+            </span>
+            <span className="font-mono font-bold">{formatINR(creditDisplayValue)}</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -660,8 +663,8 @@ export default function DashboardLayout({
           ref={navRef}
           className="sticky top-0 z-40 bg-slate-900 text-slate-100 border-b border-slate-800 shadow-md"
         >
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-4 min-w-0">
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -708,7 +711,7 @@ export default function DashboardLayout({
                             onTabChange(group.id);
                           }
                         }}
-                        className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-lg text-[11px] xl:text-xs font-semibold transition-colors whitespace-nowrap ${
                           isGroupActive || isOpen
                             ? 'bg-indigo-600 text-white'
                             : 'text-slate-200 hover:bg-slate-800 hover:text-white'
@@ -804,8 +807,8 @@ export default function DashboardLayout({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden xl:flex items-center">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="hidden lg:flex items-center">
                 <AutoRefreshControl variant="dark" compact showManualButton={false} />
               </div>
               <div className="hidden sm:flex items-center">{renderWalletBadges(false)}</div>
@@ -819,7 +822,7 @@ export default function DashboardLayout({
             </div>
           </div>
 
-          <div className="xl:hidden border-t border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/40">
+          <div className="lg:hidden border-t border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/40">
             <AutoRefreshControl variant="dark" compact showManualButton={false} />
             <div className="sm:hidden">{renderWalletBadges(true)}</div>
           </div>

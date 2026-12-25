@@ -301,50 +301,6 @@ export default function RetailerDashboard() {
       onRefresh={() => loadData(true)}
       refreshing={refreshing}
     >
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
-          <div className="text-xs font-semibold uppercase text-slate-500">Live Wallet Balance</div>
-          <div className="mt-2 text-3xl font-bold text-indigo-700">
-            {formatINR(user?.wallet_balance)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">Account: {user?.email || user?.name}</div>
-        </div>
-
-        <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="text-xs font-semibold uppercase text-slate-500">
-              Account Reports & Developer API
-            </div>
-            <div className="mt-1.5 text-sm font-semibold text-slate-800">
-              {user?.company_name || user?.name || 'Retailer Account'}
-            </div>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => handleTabChange('report-recharges')}
-              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              Recharge Report
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange('report-ledger')}
-              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              Wallet Ledger
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTabChange('api-settings')}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              API & Webhook Settings
-            </button>
-          </div>
-        </div>
-      </div>
-
       {banner.text && (
         <div
           className={`rounded-xl border px-4 py-3 text-sm ${
