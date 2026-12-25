@@ -572,18 +572,25 @@ export default function DashboardLayout({
                         <NavIcon name={group.icon} />
                         {groupBadges.length > 0 && (
                           <div className="absolute -top-2 -right-3 flex items-center gap-0.5">
-                            {groupBadges.map((countVal, idx) => (
-                              <span
-                                key={`${group.id}-b-${idx}`}
-                                className={`inline-flex min-w-[17px] h-[17px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold leading-none shadow-sm border ${
-                                  group.badgeColor === 'red'
-                                    ? 'bg-rose-600 text-white border-rose-800'
-                                    : 'bg-[#facc15] text-slate-950 border-[#1e40af]'
-                                }`}
-                              >
-                                {Number(countVal || 0)}
-                              </span>
-                            ))}
+                            {groupBadges.map((countVal, idx) => {
+                              const numVal = Number(countVal || 0);
+                              return (
+                                <span
+                                  key={`${group.id}-b-${idx}`}
+                                  className={`inline-flex min-w-[17px] h-[17px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold leading-none shadow-sm border ${
+                                    group.badgeColor === 'red'
+                                      ? numVal > 0
+                                        ? 'bg-rose-600 text-white border-rose-800 animate-pulse'
+                                        : 'bg-rose-600 text-white border-rose-800'
+                                      : numVal > 0
+                                      ? 'bg-[#facc15] text-slate-950 border-amber-600 ring-2 ring-yellow-200/70 animate-pulse'
+                                      : 'bg-[#facc15]/90 text-slate-900 border-[#1e40af]'
+                                  }`}
+                                >
+                                  {numVal}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

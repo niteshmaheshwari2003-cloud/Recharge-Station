@@ -1728,11 +1728,21 @@ router.get('/redebit-logs', async (req, res) => {
 
 router.get('/nav-counts', async (req, res) => {
   try {
-    const [[procRows], [compRows], [fundRows], queueCounts, highRiskAuditCount] = await Promise.all([
-      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE status = 'ACCEPTED'"),
-      pool.execute("SELECT COUNT(*) AS cnt FROM complaints WHERE status IN ('PENDING', 'OPEN', 'IN_PROGRESS')"),
+    const [
+      [pendingTxnRows],
+      [procRows],
+      [compRows],
+      [fundRows],
+      queueCounts,
+      highRiskAuditCount,
+    ] = await Promise.all([
+      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
+      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'ACCEPTED'"),
+      pool.execute(
+        "SELECT COUNT(*) AS cnt FROM complaints WHERE UPPER(status) IN ('PENDING', 'OPEN', 'IN_PROGRESS')"
+      ),
       pool
-        .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE status = 'PENDING'")
+        .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE UPPER(status) = 'PENDING'")
         .catch(() => [[{ cnt: 0 }]]),
       rechargeQueue.getJobCounts('wait', 'active', 'delayed').catch(() => ({
         wait: 0,
@@ -1742,9 +1752,10 @@ router.get('/nav-counts', async (req, res) => {
       getOpenHighRiskCount(),
     ]);
 
+    const pendingRecharges = Number(pendingTxnRows[0]?.cnt || 0);
     const processingCount = Number(procRows[0]?.cnt || 0);
-    const pendingComplaintsCount = Number(compRows[0]?.cnt || 0);
-    const pendingFundRequestsCount = Number(fundRows[0]?.cnt || 0);
+    const openComplaints = Number(compRows[0]?.cnt || 0);
+    const pendingFundRequests = Number(fundRows[0]?.cnt || 0);
     const queueProcessingCount =
       Number(queueCounts.wait || 0) +
       Number(queueCounts.active || 0) +
@@ -1752,12 +1763,16 @@ router.get('/nav-counts', async (req, res) => {
 
     return res.status(200).json({
       status: 'OK',
+      pendingRecharges,
+      pendingRechargeCount: pendingRecharges,
+      openComplaints,
+      pendingComplaintsCount: openComplaints,
+      pendingFundRequests,
+      pendingFundRequestsCount: pendingFundRequests,
       processingCount,
-      pendingComplaintsCount,
       queueProcessingCount,
-      pendingFundRequestsCount,
-      pendingWalletRequests: pendingFundRequestsCount,
-      daybookPendingCount: pendingFundRequestsCount,
+      pendingWalletRequests: pendingFundRequests,
+      daybookPendingCount: pendingFundRequests,
       highRiskAuditCount: Number(highRiskAuditCount || 0),
       enableTestCallbacks: isTestCallbackAllowed(),
     });

@@ -17,8 +17,31 @@ client.interceptors.request.use((config) => {
   return config;
 });
 
+export function triggerAdminNavCountsRefresh() {
+  window.dispatchEvent(new CustomEvent('admin:refresh-nav-counts'));
+}
+
+const ADMIN_NAV_MUTATION_PATHS = [
+  '/admin/',
+  '/fund-requests',
+  '/complaints',
+  '/invoices',
+  '/margins',
+  '/vendor-margins',
+  '/banks',
+];
+
 client.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const method = String(response?.config?.method || '').toLowerCase();
+    const reqUrl = String(response?.config?.url || '');
+    const isMutation = ['post', 'put', 'patch', 'delete'].includes(method);
+    const touchesAdminData = ADMIN_NAV_MUTATION_PATHS.some((prefix) => reqUrl.includes(prefix));
+    if (isMutation && touchesAdminData && localStorage.getItem('token')) {
+      triggerAdminNavCountsRefresh();
+    }
+    return response;
+  },
   (error) => {
     const reqUrl = String(error?.config?.url || '');
     const hasToken = Boolean(localStorage.getItem('token'));

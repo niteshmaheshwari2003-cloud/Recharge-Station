@@ -147,6 +147,7 @@ export default function AdminDashboard() {
   const [globalRechargeEnabled, setGlobalRechargeEnabled] = useState(true);
   const [operatorSwitches, setOperatorSwitches] = useState([]);
   const [pendingComplaintCount, setPendingComplaintCount] = useState(0);
+  const [pendingRechargeCount, setPendingRechargeCount] = useState(0);
   const [processingCount, setProcessingCount] = useState(0);
   const [queueProcessingCount, setQueueProcessingCount] = useState(0);
   const [pendingFundCount, setPendingFundCount] = useState(0);
@@ -216,23 +217,29 @@ export default function AdminDashboard() {
       setInvoices(invoicesRes.data.invoices || []);
       setGlobalRechargeEnabled(Boolean(switchesRes.data.global_recharge_enabled));
       setOperatorSwitches(switchesRes.data.operators || []);
-      setProcessingCount(Number(navCountsRes.data.processingCount || 0));
-      setPendingComplaintCount(Number(navCountsRes.data.pendingComplaintsCount || 0));
+      const nextPendingRecharges = Number(
+        navCountsRes.data.pendingRecharges ?? navCountsRes.data.pendingRechargeCount ?? 0
+      );
+      const nextProcessing = Number(navCountsRes.data.processingCount || 0);
+      const nextComplaints = Number(
+        navCountsRes.data.openComplaints ?? navCountsRes.data.pendingComplaintsCount ?? 0
+      );
+      const nextFundPending = Number(
+        navCountsRes.data.pendingFundRequests ??
+          navCountsRes.data.pendingFundRequestsCount ??
+          navCountsRes.data.pendingWalletRequests ??
+          (fundsRes.data.fund_requests || []).length
+      );
+      setPendingRechargeCount(nextPendingRecharges);
+      setProcessingCount(nextProcessing);
+      setPendingComplaintCount(nextComplaints);
       setQueueProcessingCount(Number(navCountsRes.data.queueProcessingCount || 0));
       setHighRiskAuditCount(Number(navCountsRes.data.highRiskAuditCount || 0));
-      setPendingFundCount(
-        Number(
-          navCountsRes.data.pendingWalletRequests ??
-            navCountsRes.data.pendingFundRequestsCount ??
-            (fundsRes.data.fund_requests || []).length
-        )
-      );
+      setPendingFundCount(nextFundPending);
       setDaybookPendingCount(
-        Number(
-          navCountsRes.data.pendingWalletRequests ??
-            navCountsRes.data.daybookPendingCount ??
-            (fundsRes.data.fund_requests || []).length
-        )
+        navCountsRes.data.daybookPendingCount !== undefined
+          ? Number(navCountsRes.data.daybookPendingCount || 0)
+          : nextFundPending
       );
       setInvoiceUserId((prev) => prev || (loadedUsers[0]?.id ? String(loadedUsers[0].id) : ''));
       if (bumpWallet) {
@@ -253,23 +260,61 @@ export default function AdminDashboard() {
   const pollNavCounts = useCallback(async () => {
     try {
       const { data } = await client.get('/admin/nav-counts');
+      const nextPendingRecharges = Number(
+        data.pendingRecharges ?? data.pendingRechargeCount ?? 0
+      );
+      const nextComplaints = Number(
+        data.openComplaints ?? data.pendingComplaintsCount ?? 0
+      );
+      const nextFundPending = Number(
+        data.pendingFundRequests ??
+          data.pendingFundRequestsCount ??
+          data.pendingWalletRequests ??
+          0
+      );
+      setPendingRechargeCount(nextPendingRecharges);
       setProcessingCount(Number(data.processingCount || 0));
-      setPendingComplaintCount(Number(data.pendingComplaintsCount || 0));
+      setPendingComplaintCount(nextComplaints);
       setQueueProcessingCount(Number(data.queueProcessingCount || 0));
       if (data.highRiskAuditCount !== undefined) {
         setHighRiskAuditCount(Number(data.highRiskAuditCount || 0));
       }
-      if (data.pendingWalletRequests !== undefined || data.pendingFundRequestsCount !== undefined) {
-        const pendingCnt = Number(data.pendingWalletRequests ?? data.pendingFundRequestsCount ?? 0);
-        setPendingFundCount(pendingCnt);
-        setDaybookPendingCount(pendingCnt);
-      } else if (data.daybookPendingCount !== undefined) {
-        setDaybookPendingCount(Number(data.daybookPendingCount || 0));
-      }
+      setPendingFundCount(nextFundPending);
+      setDaybookPendingCount(
+        data.daybookPendingCount !== undefined
+          ? Number(data.daybookPendingCount || 0)
+          : nextFundPending
+      );
     } catch {
       // Ignore silent polling errors
     }
   }, []);
+
+  useEffect(() => {
+    const handleRefreshCounts = () => {
+      pollNavCounts();
+    };
+    window.addEventListener('admin:refresh-nav-counts', handleRefreshCounts);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        pollNavCounts();
+      }
+    }, 15000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pollNavCounts();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.removeEventListener('admin:refresh-nav-counts', handleRefreshCounts);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [pollNavCounts]);
 
   useEffect(() => {
     if (refreshEvent.tick > 0) {
@@ -326,14 +371,19 @@ export default function AdminDashboard() {
         id: 'purchase',
         label: 'Reports',
         icon: 'reports',
-        badges: [processingCount, pendingComplaintCount],
+        badges: [pendingRechargeCount + processingCount, pendingComplaintCount],
         items: [
           { id: 'purchase-search-number', label: 'Search Number' },
           { id: 'purchase-recharge-report', label: 'Recharge Report' },
           { id: 'purchase-new-recharge', label: 'New-Recharge Report' },
           { id: 'purchase-user-txn', label: 'User Txn Report' },
           { id: 'purchase-activity-log', label: 'Activity Log' },
-          { id: 'purchase-pending', label: 'Pending Recharge' },
+          {
+            id: 'purchase-pending',
+            label: 'Pending Recharge',
+            badge: pendingRechargeCount,
+            alwaysShowBadge: true,
+          },
           {
             id: 'purchase-processing',
             label: 'Processing Recharge',
@@ -419,9 +469,15 @@ export default function AdminDashboard() {
         id: 'bank-menu',
         label: 'Bank',
         icon: 'bank',
+        badge: pendingFundCount,
         items: [
           { id: 'account-banks', label: 'Company Bank Details' },
-          { id: 'account-funds', label: 'Fund Requests', badge: pendingFundCount },
+          {
+            id: 'account-funds',
+            label: 'Fund Requests',
+            badge: pendingFundCount,
+            alwaysShowBadge: true,
+          },
           { id: 'account-van', label: 'VAN Auto-Load Logs' },
           { id: 'bank-ledger', label: 'Bank Settlement / Ledger' },
         ],
@@ -477,6 +533,7 @@ export default function AdminDashboard() {
       },
     ],
     [
+      pendingRechargeCount,
       processingCount,
       pendingComplaintCount,
       queueProcessingCount,
