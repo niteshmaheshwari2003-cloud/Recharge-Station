@@ -8,6 +8,7 @@ const {
 } = require('../services/settlement');
 const { processLateSuccessReDebit } = require('../services/reDebitService');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
+const { getOpenHighRiskCount } = require('../services/aiAuditService');
 
 const router = express.Router();
 
@@ -1727,7 +1728,7 @@ router.get('/redebit-logs', async (req, res) => {
 
 router.get('/nav-counts', async (req, res) => {
   try {
-    const [[procRows], [compRows], [fundRows], queueCounts] = await Promise.all([
+    const [[procRows], [compRows], [fundRows], queueCounts, highRiskAuditCount] = await Promise.all([
       pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE status = 'ACCEPTED'"),
       pool.execute("SELECT COUNT(*) AS cnt FROM complaints WHERE status IN ('PENDING', 'OPEN', 'IN_PROGRESS')"),
       pool
@@ -1738,6 +1739,7 @@ router.get('/nav-counts', async (req, res) => {
         active: 0,
         delayed: 0,
       })),
+      getOpenHighRiskCount(),
     ]);
 
     const processingCount = Number(procRows[0]?.cnt || 0);
@@ -1756,6 +1758,7 @@ router.get('/nav-counts', async (req, res) => {
       pendingFundRequestsCount,
       pendingWalletRequests: pendingFundRequestsCount,
       daybookPendingCount: pendingFundRequestsCount,
+      highRiskAuditCount: Number(highRiskAuditCount || 0),
       enableTestCallbacks: isTestCallbackAllowed(),
     });
   } catch (err) {

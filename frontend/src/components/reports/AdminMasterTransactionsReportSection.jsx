@@ -17,9 +17,15 @@ const INITIAL_FILTERS = {
   pending_over_5m: false,
 };
 
-export default function AdminMasterTransactionsReportSection({ users = [], vendors = [], onBanner }) {
-  const [draft, setDraft] = useState(INITIAL_FILTERS);
-  const [applied, setApplied] = useState(INITIAL_FILTERS);
+export default function AdminMasterTransactionsReportSection({
+  users = [],
+  vendors = [],
+  initialTxnId = '',
+  onBanner,
+}) {
+  const resolvedInit = { ...INITIAL_FILTERS, txn_id: initialTxnId || '' };
+  const [draft, setDraft] = useState(resolvedInit);
+  const [applied, setApplied] = useState(resolvedInit);
   const [companies, setCompanies] = useState([]);
   const [page, setPage] = useState(1);
   const [limit] = useState(25);
@@ -33,6 +39,13 @@ export default function AdminMasterTransactionsReportSection({ users = [], vendo
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    const nextInit = { ...INITIAL_FILTERS, txn_id: initialTxnId || '' };
+    setDraft(nextInit);
+    setApplied(nextInit);
+    setPage(1);
+  }, [initialTxnId]);
 
   useEffect(() => {
     client

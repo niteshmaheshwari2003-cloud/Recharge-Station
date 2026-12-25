@@ -50,6 +50,7 @@ import AdminRetailerSalesReportSection from '../components/reports/AdminRetailer
 import AdminVendorSummaryReportSection from '../components/reports/AdminVendorSummaryReportSection';
 import AdminMasterDayBookSection from '../components/reports/AdminMasterDayBookSection';
 import AdminMasterTransactionsReportSection from '../components/reports/AdminMasterTransactionsReportSection';
+import AdminAiAuditSection from '../components/AdminAiAuditSection';
 import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
@@ -60,6 +61,7 @@ const SETTING_PATH_BY_TAB = {
   'report-vendor-summary': '/admin/reports/vendor-summary',
   'report-master-daybook': '/admin/reports/daybook',
   'report-master-transactions': '/admin/reports/transactions',
+  'ai-audit': '/admin/ai-audit',
   'account-banks': '/admin/bank/details',
   'account-funds': '/admin/bank/fund-requests',
   'account-van': '/admin/bank/van-logs',
@@ -149,6 +151,8 @@ export default function AdminDashboard() {
   const [queueProcessingCount, setQueueProcessingCount] = useState(0);
   const [pendingFundCount, setPendingFundCount] = useState(0);
   const [daybookPendingCount, setDaybookPendingCount] = useState(0);
+  const [highRiskAuditCount, setHighRiskAuditCount] = useState(0);
+  const [inspectAuditTxnId, setInspectAuditTxnId] = useState('');
   const [walletRefreshKey, setWalletRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -215,6 +219,7 @@ export default function AdminDashboard() {
       setProcessingCount(Number(navCountsRes.data.processingCount || 0));
       setPendingComplaintCount(Number(navCountsRes.data.pendingComplaintsCount || 0));
       setQueueProcessingCount(Number(navCountsRes.data.queueProcessingCount || 0));
+      setHighRiskAuditCount(Number(navCountsRes.data.highRiskAuditCount || 0));
       setPendingFundCount(
         Number(
           navCountsRes.data.pendingWalletRequests ??
@@ -251,6 +256,9 @@ export default function AdminDashboard() {
       setProcessingCount(Number(data.processingCount || 0));
       setPendingComplaintCount(Number(data.pendingComplaintsCount || 0));
       setQueueProcessingCount(Number(data.queueProcessingCount || 0));
+      if (data.highRiskAuditCount !== undefined) {
+        setHighRiskAuditCount(Number(data.highRiskAuditCount || 0));
+      }
       if (data.pendingWalletRequests !== undefined || data.pendingFundRequestsCount !== undefined) {
         const pendingCnt = Number(data.pendingWalletRequests ?? data.pendingFundRequestsCount ?? 0);
         setPendingFundCount(pendingCnt);
@@ -460,6 +468,13 @@ export default function AdminDashboard() {
           { id: 'resellers-api-users', label: 'API Users & Keys' },
         ],
       },
+      {
+        id: 'ai-audit',
+        label: 'AI Audit & Alerts',
+        icon: 'ai',
+        badge: highRiskAuditCount,
+        badgeColor: 'red',
+      },
     ],
     [
       processingCount,
@@ -467,6 +482,7 @@ export default function AdminDashboard() {
       queueProcessingCount,
       pendingFundCount,
       daybookPendingCount,
+      highRiskAuditCount,
       handleTabChange,
     ]
   );
@@ -1054,6 +1070,19 @@ export default function AdminDashboard() {
         <AdminMasterTransactionsReportSection
           users={users}
           vendors={vendors}
+          initialTxnId={inspectAuditTxnId}
+          onBanner={setBanner}
+        />
+      )}
+
+      {activeTab === 'ai-audit' && (
+        <AdminAiAuditSection
+          onInspectTxn={(txnId) => {
+            setInspectAuditTxnId(txnId || '');
+            handleTabChange('report-master-transactions');
+          }}
+          onHighRiskCountChange={setHighRiskAuditCount}
+          onDataUpdated={() => loadAll(true)}
           onBanner={setBanner}
         />
       )}

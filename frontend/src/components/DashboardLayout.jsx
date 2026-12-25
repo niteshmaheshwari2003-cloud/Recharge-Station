@@ -122,6 +122,16 @@ function NavIcon({ name }) {
           />
         </svg>
       );
+    case 'ai':
+      return (
+        <svg className={cls} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M12 3l7 4v5c0 4.5-3 8.4-7 9.5-4-1.1-7-5-7-9.5V7l7-4zm0 6v4m0 4h.01"
+          />
+        </svg>
+      );
     default:
       return null;
   }
@@ -562,7 +572,11 @@ export default function DashboardLayout({
                             {groupBadges.map((countVal, idx) => (
                               <span
                                 key={`${group.id}-b-${idx}`}
-                                className="inline-flex min-w-[17px] h-[17px] items-center justify-center rounded-full bg-[#facc15] px-1 text-[10px] font-extrabold leading-none text-slate-950 shadow-sm border border-[#1e40af]"
+                                className={`inline-flex min-w-[17px] h-[17px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold leading-none shadow-sm border ${
+                                  group.badgeColor === 'red'
+                                    ? 'bg-rose-600 text-white border-rose-800'
+                                    : 'bg-[#facc15] text-slate-950 border-[#1e40af]'
+                                }`}
                               >
                                 {Number(countVal || 0)}
                               </span>

@@ -525,3 +525,13 @@ CREATE TABLE IF NOT EXISTS vendor_transactions (
   CONSTRAINT fk_vt_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE,
   CONSTRAINT fk_vt_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_audit_reviews (
+  alert_key VARCHAR(160) NOT NULL PRIMARY KEY,
+  alert_type VARCHAR(64) NOT NULL,
+  severity ENUM('HIGH', 'MEDIUM', 'LOW') NOT NULL DEFAULT 'MEDIUM',
+  reviewed_by BIGINT UNSIGNED NULL,
+  reviewed_note VARCHAR(255) NULL,
+  reviewed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_ai_audit_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
