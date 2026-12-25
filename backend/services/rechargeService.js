@@ -3,6 +3,10 @@ const pool = require('../config/db');
 const { rechargeQueue } = require('../config/queue');
 const { checkAndSendLowBalanceAlert } = require('./whatsappService');
 const { acquireDuplicateGuard, releaseDuplicateGuard } = require('./dupGuard');
+const {
+  StockValidationError,
+  reserveAndDeductStockInTx,
+} = require('./stockService');
 
 class RechargeRequestError extends Error {
   constructor(statusCode, status, message, extra = {}, errorCode = null) {
@@ -150,6 +154,27 @@ async function executeRechargeRequest({
     conn = await pool.getConnection();
     await conn.beginTransaction();
 
+    let stockReservation = null;
+    try {
+      stockReservation = await reserveAndDeductStockInTx(conn, {
+        operator: operatorCode,
+        circle: cleanCircle,
+        amount: cleanAmount,
+      });
+    } catch (stockErr) {
+      await conn.rollback();
+      if (stockErr instanceof StockValidationError) {
+        throw new RechargeRequestError(
+          stockErr.statusCode,
+          stockErr.status,
+          stockErr.message,
+          stockErr.extra,
+          stockErr.errorCode
+        );
+      }
+      throw stockErr;
+    }
+
     const [updateResult] = await conn.execute(
       'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND wallet_balance >= ?',
       [cleanAmount, userId, cleanAmount]
@@ -171,9 +196,20 @@ async function executeRechargeRequest({
     const openingBalance = Math.round((closingBalance + cleanAmount) * 100) / 100;
 
     await conn.execute(
-      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, status, req_time, our_txn_id, user_req_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'ACCEPTED', NOW(), ?, ?)`,
-      [txnId, userId, cleanMobile, operatorCode, cleanCircle, cleanAmount, cleanAmount, ourTxnId, cleanUserReqId]
+      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, stock_id, status, req_time, our_txn_id, user_req_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACCEPTED', NOW(), ?, ?)`,
+      [
+        txnId,
+        userId,
+        cleanMobile,
+        operatorCode,
+        cleanCircle,
+        cleanAmount,
+        cleanAmount,
+        stockReservation.stock_id,
+        ourTxnId,
+        cleanUserReqId,
+      ]
     );
 
     await conn.execute(

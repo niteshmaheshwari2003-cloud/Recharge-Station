@@ -44,6 +44,7 @@ import AdminMarginDiffSection from '../components/margin/AdminMarginDiffSection'
 import AdminVendorListSection from '../components/vendors/AdminVendorListSection';
 import AdminVendorTransactionsSection from '../components/vendors/AdminVendorTransactionsSection';
 import AdminAiChatbox from '../components/AdminAiChatbox';
+import LiveStockSection from '../components/LiveStockSection';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
@@ -90,6 +91,7 @@ const SETTING_PATH_BY_TAB = {
   'daybook-vendor-opwise': '/admin/daybook/vendor-opwise',
   'daybook-user-opwise': '/admin/daybook/user-opwise',
   'daybook-user-datewise': '/admin/daybook/user-datewise',
+  'stocks-live': '/admin/stocks',
 };
 
 const SETTING_TAB_BY_PATH = Object.fromEntries(
@@ -366,6 +368,7 @@ export default function AdminDashboard() {
           { id: 'vendors-due', label: 'Due Amount' },
           { id: 'vendors-low-bal', label: 'Low Vendor Balance' },
           { id: 'vendors-pack-comm', label: 'PackComm-OpWise' },
+          { id: 'stocks-live', label: 'Live Stock / Stock List' },
         ],
       },
       {
@@ -497,6 +500,7 @@ export default function AdminDashboard() {
           },
           { id: 'purchase-dth', label: 'DTH Wrong To Right Dispute' },
           { id: 'purchase-req-margin', label: 'Required Margin Setting' },
+          { id: 'stocks-live', label: 'Live Stock / Stock List' },
         ],
       },
       {
@@ -1158,6 +1162,8 @@ export default function AdminDashboard() {
       )}
 
       {activeTab === 'purchase-req-margin' && <AdminRequiredMarginSection onBanner={setBanner} />}
+
+      {activeTab === 'stocks-live' && <LiveStockSection isAdmin onBanner={setBanner} />}
 
       {activeTab === 'margins' && <AdminMarginsSection onBanner={setBanner} />}
 

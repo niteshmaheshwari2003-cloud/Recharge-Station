@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   vendor_comm DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   net_debit DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
   admin_profit DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  stock_id BIGINT UNSIGNED NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_dup_mobile_amount (mobile, amount, created_at),
@@ -534,4 +535,21 @@ CREATE TABLE IF NOT EXISTS ai_audit_reviews (
   reviewed_note VARCHAR(255) NULL,
   reviewed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_ai_audit_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS operator_stocks (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  operator VARCHAR(50) NOT NULL,
+  circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+  gst_mode ENUM('P2P', 'P2A') NOT NULL DEFAULT 'P2P',
+  type VARCHAR(80) NOT NULL DEFAULT 'Normal',
+  margin_percent DECIMAL(6, 2) NOT NULL DEFAULT 0.00,
+  available_stock DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+  min_amount INT NOT NULL DEFAULT 10,
+  max_amount INT NOT NULL DEFAULT 5000,
+  status ENUM('ACTIVE', 'INACTIVE') NOT NULL DEFAULT 'ACTIVE',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_os_op_circle_status (operator, circle, status),
+  INDEX idx_os_gst_type (gst_mode, type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

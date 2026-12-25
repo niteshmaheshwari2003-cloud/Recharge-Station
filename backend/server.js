@@ -37,6 +37,7 @@ const webhookRoutes = require('./routes/webhookRoutes');
 const retailerReportRoutes = require('./routes/retailerReportRoutes');
 const adminReportsRoutes = require('./routes/adminReportsRoutes');
 const aiAuditRoutes = require('./routes/aiAuditRoutes');
+const stockRoutes = require('./routes/stockRoutes');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
 const app = express();
@@ -74,6 +75,8 @@ app.use('/api/v1', bankRoutes);
 app.use('/api/v1', vanRoutes);
 app.use('/api/v1', twoFactorRoutes);
 app.use('/api/v1', whatsappRoutes);
+app.use('/api/v1', stockRoutes);
+app.use('/api', stockRoutes);
 app.use('/api/v1', developerApiRoutes);
 
 /**
@@ -117,7 +120,7 @@ async function resolveUser(req) {
   return null;
 }
 
-app.post('/api/v1/recharge', async (req, res) => {
+async function handleRechargeSubmit(req, res) {
   const mobile = typeof req.body?.mobile === 'string' ? req.body.mobile.trim() : '';
   const operator = typeof req.body?.operator === 'string' ? req.body.operator.trim() : '';
   const parsedAmount = Number(req.body?.amount);
@@ -168,7 +171,10 @@ app.post('/api/v1/recharge', async (req, res) => {
       message: 'Internal server error',
     });
   }
-});
+}
+
+app.post('/api/v1/recharge', handleRechargeSubmit);
+app.post('/api/recharge', handleRechargeSubmit);
 
 app.get('/api/v1/transactions', verifyToken, async (req, res) => {
   const statusFilter =

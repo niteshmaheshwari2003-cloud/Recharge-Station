@@ -15,6 +15,7 @@ import RetailerCommissionReportSection from '../components/retailer/RetailerComm
 import RetailerWalletLedgerSection from '../components/retailer/RetailerWalletLedgerSection';
 import RetailerDayBookSection from '../components/retailer/RetailerDayBookSection';
 import RetailerInvoicesReceiptsSection from '../components/retailer/RetailerInvoicesReceiptsSection';
+import LiveStockSection from '../components/LiveStockSection';
 import {
   RetailerQuickPanels,
   RetailerSummaryCards,
@@ -31,6 +32,7 @@ const RETAILER_PATH_BY_TAB = {
   'report-ledger': '/retailer/reports/ledger',
   'report-daybook': '/retailer/reports/daybook',
   invoices: '/retailer/reports/invoices',
+  'stocks-live': '/retailer/stocks',
   'api-settings': '/retailer/api-settings',
 };
 
@@ -188,6 +190,7 @@ export default function RetailerDashboard() {
         ],
       },
       { id: 'funds', label: 'Add Money / Auto Load' },
+      { id: 'stocks-live', label: 'Live Stock' },
       {
         id: 'account',
         label: 'Account',
@@ -378,6 +381,8 @@ export default function RetailerDashboard() {
       )}
 
       {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}
+
+      {activeTab === 'stocks-live' && <LiveStockSection isAdmin={false} onBanner={setBanner} />}
 
       {activeTab === 'report-commission' && (
         <RetailerCommissionReportSection onBanner={setBanner} />

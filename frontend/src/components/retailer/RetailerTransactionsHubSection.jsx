@@ -23,6 +23,8 @@ export default function RetailerTransactionsHubSection({
   const [circle, setCircle] = useState('MP & CG');
   const [amount, setAmount] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [matchedStock, setMatchedStock] = useState(null);
+  const [stockLoading, setStockLoading] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [searchStatus, setSearchStatus] = useState('ALL');
@@ -34,6 +36,24 @@ export default function RetailerTransactionsHubSection({
     () => transactions.filter((t) => t.status === 'PENDING' || t.status === 'ACCEPTED'),
     [transactions]
   );
+
+  const loadMatchedStock = useCallback(async (op, circ) => {
+    setStockLoading(true);
+    try {
+      const { data } = await client.get('/retailer/stocks/match', {
+        params: { operator: op, circle: circ },
+      });
+      setMatchedStock(data.match || null);
+    } catch {
+      setMatchedStock(null);
+    } finally {
+      setStockLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMatchedStock(operator, circle);
+  }, [operator, circle, loadMatchedStock]);
 
   const runSearch = useCallback(
     async (termVal, statusVal) => {
@@ -84,7 +104,7 @@ export default function RetailerTransactionsHubSection({
       });
       setMobile('');
       setAmount('');
-      await onRechargeSuccess?.();
+      await Promise.all([onRechargeSuccess?.(), loadMatchedStock(operator, circle)]);
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
     } finally {
@@ -202,6 +222,65 @@ export default function RetailerTransactionsHubSection({
             </button>
           </div>
         </form>
+
+        {/* Live Available Stock & Allowed Amount Range Indicator */}
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          {stockLoading ? (
+            <span className="text-slate-400">Checking live operator/circle stock...</span>
+          ) : matchedStock ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                Available Stock ({matchedStock.operator} · {matchedStock.circle}):
+                <strong
+                  className={
+                    Number(matchedStock.highest_slot_stock ?? matchedStock.available_stock) < 5000
+                      ? 'text-rose-600'
+                      : 'text-emerald-700'
+                  }
+                >
+                  {formatINR(matchedStock.highest_slot_stock ?? matchedStock.available_stock)}
+                </strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-slate-600">
+                Allowed Amount Range:
+                <strong className="font-mono text-slate-900">
+                  ₹{matchedStock.combined_min_amount ?? matchedStock.min_amount} – ₹
+                  {matchedStock.combined_max_amount ?? matchedStock.max_amount}
+                </strong>
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                  matchedStock.gst_mode === 'P2P'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                }`}
+              >
+                {matchedStock.gst_mode} · {matchedStock.type} ({matchedStock.margin_percent}%)
+              </span>
+            </div>
+          ) : (
+            <span className="font-semibold text-rose-600">
+              No active stock slot configured for {operator} ({circle}). Recharge may be rejected.
+            </span>
+          )}
+
+          {matchedStock &&
+            amount !== '' &&
+            Number.isFinite(Number(amount)) &&
+            Number(amount) > 0 &&
+            (Number(amount) < Number(matchedStock.combined_min_amount ?? matchedStock.min_amount) ||
+              Number(amount) > Number(matchedStock.combined_max_amount ?? matchedStock.max_amount) ? (
+              <span className="font-semibold text-rose-600">
+                Amount must be between ₹{matchedStock.combined_min_amount ?? matchedStock.min_amount} and ₹
+                {matchedStock.combined_max_amount ?? matchedStock.max_amount}
+              </span>
+            ) : Number(amount) >
+              Number(matchedStock.highest_slot_stock ?? matchedStock.available_stock) ? (
+              <span className="font-semibold text-rose-600">
+                Insufficient stock available
+              </span>
+            ) : null)}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">

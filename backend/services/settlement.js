@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const { scheduleUserCallback } = require('./userCallbackService');
 const { releaseDuplicateGuard } = require('./dupGuard');
+const { restoreStockInTx } = require('./stockService');
 
 const VALID_FINAL_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
 
@@ -151,7 +152,7 @@ async function finalizeTransaction(
     await conn.beginTransaction();
 
     const [txnRows] = await conn.execute(
-      'SELECT status, user_id, vendor_id, mobile, operator, amount, vendor_margin_amount, op_ref_id, op_txn_id FROM transactions WHERE txn_id = ? FOR UPDATE',
+      'SELECT status, user_id, vendor_id, stock_id, mobile, operator, amount, vendor_margin_amount, op_ref_id, op_txn_id FROM transactions WHERE txn_id = ? FOR UPDATE',
       [txnId]
     );
 
@@ -238,6 +239,10 @@ async function finalizeTransaction(
         [txnId]
       );
 
+      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PENDING'].includes(row.status)) {
+        await restoreStockInTx(conn, { stockId: row.stock_id, amount: row.amount });
+      }
+
       const effectiveVendorId = vendorId ?? row.vendor_id ?? null;
       if (row.status === 'SUCCESS' && effectiveVendorId) {
         const netVendorRefund = Math.max(
@@ -254,6 +259,10 @@ async function finalizeTransaction(
       }
     } else if (finalStatus === 'SUCCESS') {
       const operatorCode = String(row.operator || '').trim().toUpperCase();
+      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PENDING'].includes(row.status)) {
+        await restoreStockInTx(conn, { stockId: row.stock_id, amount: row.amount });
+      }
+
       const effectiveVendorId = vendorId ?? row.vendor_id ?? null;
 
       if (effectiveVendorId && operatorCode) {
