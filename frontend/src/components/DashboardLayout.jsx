@@ -660,8 +660,8 @@ export default function DashboardLayout({
           ref={navRef}
           className="sticky top-0 z-40 bg-slate-900 text-slate-100 border-b border-slate-800 shadow-md"
         >
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-6 min-w-0">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-4 min-w-0">
               <button
                 type="button"
                 onClick={() => {
@@ -708,7 +708,7 @@ export default function DashboardLayout({
                             onTabChange(group.id);
                           }
                         }}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                           isGroupActive || isOpen
                             ? 'bg-indigo-600 text-white'
                             : 'text-slate-200 hover:bg-slate-800 hover:text-white'

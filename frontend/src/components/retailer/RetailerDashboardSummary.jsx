@@ -63,7 +63,7 @@ export function RetailerSummaryCards({
         <button
           type="button"
           onClick={() => onNavigateTab?.('funds')}
-          className="text-left rounded-xl bg-white p-4 border border-slate-200 shadow-sm hover:border-indigo-300 transition-colors"
+          className="min-w-0 text-left rounded-xl bg-white p-4 border border-slate-200 shadow-sm hover:border-indigo-300 transition-colors"
         >
           <div className="text-[11px] font-bold uppercase text-slate-500">
             Available Balance (₹)

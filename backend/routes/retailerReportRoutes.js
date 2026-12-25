@@ -126,6 +126,14 @@ function buildRechargeFilters(userId, query) {
     params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
   }
 
+  const search = typeof query.search === 'string' ? query.search.trim() : '';
+  if (search) {
+    conditions.push(
+      '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
+    );
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
   return {
     whereClause: `WHERE ${conditions.join(' AND ')}`,
     params,

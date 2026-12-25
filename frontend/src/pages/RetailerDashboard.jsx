@@ -6,12 +6,11 @@ import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from '../components/AutoRefreshControl';
 import DashboardLayout from '../components/DashboardLayout';
 import TransactionsTable from '../components/TransactionsTable';
-import StatusBadge from '../components/StatusBadge';
 import RetailerFundsSection from '../components/RetailerFundsSection';
 import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import RetailerWhatsAppSection from '../components/RetailerWhatsAppSection';
 import TwoFactorSettingsSection from '../components/TwoFactorSettingsSection';
-import RetailerRechargeReportSection from '../components/retailer/RetailerRechargeReportSection';
+import RetailerTransactionsHubSection from '../components/retailer/RetailerTransactionsHubSection';
 import RetailerCommissionReportSection from '../components/retailer/RetailerCommissionReportSection';
 import RetailerWalletLedgerSection from '../components/retailer/RetailerWalletLedgerSection';
 import RetailerDayBookSection from '../components/retailer/RetailerDayBookSection';
@@ -21,11 +20,14 @@ import {
   RetailerSummaryCards,
 } from '../components/retailer/RetailerDashboardSummary';
 import { CIRCLES, OPERATORS } from '../utils/constants';
-import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
+import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
   recharge: '/retailer',
+  'txn-pending': '/retailer/transactions',
+  'txn-search': '/retailer/transactions/search',
   'report-recharges': '/retailer/reports/recharges',
+  complaints: '/retailer/disputes',
   'report-commission': '/retailer/reports/commission',
   'report-ledger': '/retailer/reports/ledger',
   'report-daybook': '/retailer/reports/daybook',
@@ -33,9 +35,12 @@ const RETAILER_PATH_BY_TAB = {
   'api-settings': '/retailer/api-settings',
 };
 
-const RETAILER_TAB_BY_PATH = Object.fromEntries(
-  Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
-);
+const RETAILER_TAB_BY_PATH = {
+  ...Object.fromEntries(
+    Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
+  ),
+  '/retailer/transactions/pending': 'txn-pending',
+};
 
 export default function RetailerDashboard() {
   const { user, refreshUser, logout } = useAuth();
@@ -162,11 +167,34 @@ export default function RetailerDashboard() {
     [complaints]
   );
 
+  const pendingTransactionsCount = useMemo(
+    () => transactions.filter((t) => t.status === 'PENDING' || t.status === 'ACCEPTED').length,
+    [transactions]
+  );
+
   const retailerNavGroups = useMemo(
     () => [
-      { id: 'recharge', label: 'Recharge & Transactions' },
+      { id: 'recharge', label: 'Dashboard' },
+      {
+        id: 'txn-menu',
+        label: 'Recharge & Transactions',
+        badge: pendingTransactionsCount + pendingComplaintsCount,
+        items: [
+          {
+            id: 'txn-pending',
+            label: 'Processing / Pending Recharges',
+            badge: pendingTransactionsCount,
+          },
+          { id: 'txn-search', label: 'Search Number' },
+          { id: 'report-recharges', label: 'Recharge Report' },
+          {
+            id: 'complaints',
+            label: 'Disputes / Complaints',
+            badge: pendingComplaintsCount,
+          },
+        ],
+      },
       { id: 'funds', label: 'Add Money / Auto Load' },
-      { id: 'complaints', label: 'Disputes', badge: pendingComplaintsCount },
       {
         id: 'account',
         label: 'Account',
@@ -192,7 +220,7 @@ export default function RetailerDashboard() {
         ],
       },
     ],
-    [pendingComplaintsCount, logout]
+    [pendingComplaintsCount, pendingTransactionsCount, logout]
   );
 
   async function handleRecharge(e) {
@@ -258,7 +286,11 @@ export default function RetailerDashboard() {
   return (
     <DashboardLayout
       title="Retailer Portal"
-      subtitle="Submit instant recharges, raise disputes, and download GST invoices"
+      subtitle={
+        activeTab === 'recharge'
+          ? 'Overview of your live balance, purchases, sales, and commission'
+          : 'Check pending recharges, search transactions, raise disputes, and manage reports'
+      }
       navGroups={retailerNavGroups}
       activeTab={activeTab}
       onTabChange={handleTabChange}
@@ -471,64 +503,34 @@ export default function RetailerDashboard() {
         </div>
       )}
 
-      {activeTab === 'complaints' && (
-        <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900">My Complaints</h2>
-            <AutoRefreshControl refreshing={refreshing} />
-          </div>
-          {loading ? (
-            <div className="py-10 text-center text-sm text-slate-500">Loading complaints...</div>
-          ) : complaints.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-500">
-              No complaints raised yet.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">ID</th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">RecId</th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">CustomerNo</th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Reason</th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">
-                      Admin Remark
-                    </th>
-                    <th className="px-4 py-3 text-left font-semibold text-slate-600">Date</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {complaints.map((c) => (
-                    <tr key={c.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 text-slate-600">#{c.id}</td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-800">{c.txn_id}</td>
-                      <td className="px-4 py-3 font-medium text-slate-800">{c.customer_no}</td>
-                      <td className="px-4 py-3 text-slate-600">{c.reason || '-'}</td>
-                      <td className="px-4 py-3">
-                        <StatusBadge status={c.status} />
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        {c.admin_remark || '-'}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">
-                        {formatDateTime(c.created_at)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+      {(activeTab === 'txn-pending' ||
+        activeTab === 'txn-search' ||
+        activeTab === 'report-recharges' ||
+        activeTab === 'complaints') && (
+        <RetailerTransactionsHubSection
+          subTab={
+            activeTab === 'txn-search'
+              ? 'search'
+              : activeTab === 'report-recharges'
+              ? 'report'
+              : activeTab === 'complaints'
+              ? 'disputes'
+              : 'pending'
+          }
+          onSubTabChange={handleTabChange}
+          transactions={transactions}
+          complaints={complaints}
+          loading={loading}
+          refreshing={refreshing}
+          onRaiseComplaint={(txn) => {
+            setComplaintTxn(txn);
+            setComplaintReason('');
+          }}
+          onBanner={setBanner}
+        />
       )}
 
       {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}
-
-      {activeTab === 'report-recharges' && (
-        <RetailerRechargeReportSection onBanner={setBanner} />
-      )}
 
       {activeTab === 'report-commission' && (
         <RetailerCommissionReportSection onBanner={setBanner} />
