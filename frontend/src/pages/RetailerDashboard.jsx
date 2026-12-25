@@ -19,7 +19,6 @@ import {
   RetailerQuickPanels,
   RetailerSummaryCards,
 } from '../components/retailer/RetailerDashboardSummary';
-import { CIRCLES, OPERATORS } from '../utils/constants';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
@@ -73,12 +72,6 @@ export default function RetailerDashboard() {
     }
   }
 
-  // Recharge form state
-  const [mobile, setMobile] = useState('');
-  const [operator, setOperator] = useState('JIO');
-  const [circle, setCircle] = useState('MP & CG');
-  const [amount, setAmount] = useState('');
-  const [submitting, setSubmitting] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
   // Raise complaint modal state
@@ -223,36 +216,6 @@ export default function RetailerDashboard() {
     [pendingComplaintsCount, pendingTransactionsCount, logout]
   );
 
-  async function handleRecharge(e) {
-    e.preventDefault();
-    setSubmitting(true);
-    setBanner({ type: '', text: '' });
-    try {
-      const { data } = await client.post('/recharge', {
-        mobile,
-        operator,
-        circle,
-        amount: Number(amount),
-      });
-      setBanner({
-        type: 'success',
-        text: `Recharge ${data.status}: ${data.txn_id} (${data.operator} ${data.mobile} - ${formatINR(
-          data.amount
-        )})`,
-      });
-      setMobile('');
-      setAmount('');
-      await loadData(true);
-      setTimeout(() => {
-        loadData(true);
-      }, 2500);
-    } catch (err) {
-      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   async function handleRaiseComplaint(e) {
     e.preventDefault();
     if (!complaintTxn) return;
@@ -322,84 +285,6 @@ export default function RetailerDashboard() {
             loading={summaryLoading}
             onNavigateTab={handleTabChange}
           />
-
-          <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm">
-            <h2 className="text-sm font-bold text-slate-900 mb-4">New Mobile Recharge</h2>
-            <form
-              onSubmit={handleRecharge}
-              className="grid grid-cols-1 sm:grid-cols-5 gap-4 items-end"
-            >
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Mobile Number
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={mobile}
-                  onChange={(e) => setMobile(e.target.value)}
-                  placeholder="9876543210"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Operator</label>
-                <select
-                  value={operator}
-                  onChange={(e) => setOperator(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                >
-                  {OPERATORS.map((op) => (
-                    <option key={op} value={op}>
-                      {op}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Circle</label>
-                <select
-                  value={circle}
-                  onChange={(e) => setCircle(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                >
-                  {CIRCLES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Amount (₹)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  step="0.01"
-                  required
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="199"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {submitting ? 'Submitting...' : 'Submit Recharge'}
-                </button>
-              </div>
-            </form>
-          </div>
 
           <RetailerQuickPanels summary={summaryData} onNavigateTab={handleTabChange} />
 
@@ -478,6 +363,12 @@ export default function RetailerDashboard() {
           complaints={complaints}
           loading={loading}
           refreshing={refreshing}
+          onRechargeSuccess={async () => {
+            await loadData(true);
+            setTimeout(() => {
+              loadData(true);
+            }, 2500);
+          }}
           onRaiseComplaint={(txn) => {
             setComplaintTxn(txn);
             setComplaintReason('');

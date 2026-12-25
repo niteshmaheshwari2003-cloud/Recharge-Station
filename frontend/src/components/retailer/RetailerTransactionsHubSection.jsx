@@ -4,6 +4,7 @@ import AutoRefreshControl from '../AutoRefreshControl';
 import StatusBadge from '../StatusBadge';
 import TransactionsTable from '../TransactionsTable';
 import RetailerRechargeReportSection from './RetailerRechargeReportSection';
+import { CIRCLES, OPERATORS } from '../../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
 
 export default function RetailerTransactionsHubSection({
@@ -13,9 +14,16 @@ export default function RetailerTransactionsHubSection({
   complaints = [],
   loading = false,
   refreshing = false,
+  onRechargeSuccess,
   onRaiseComplaint,
   onBanner,
 }) {
+  const [mobile, setMobile] = useState('');
+  const [operator, setOperator] = useState('JIO');
+  const [circle, setCircle] = useState('MP & CG');
+  const [amount, setAmount] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [searchStatus, setSearchStatus] = useState('ALL');
   const [searchResults, setSearchResults] = useState([]);
@@ -57,6 +65,33 @@ export default function RetailerTransactionsHubSection({
     [complaints]
   );
 
+  async function handleRecharge(e) {
+    e.preventDefault();
+    setSubmitting(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.post('/recharge', {
+        mobile,
+        operator,
+        circle,
+        amount: Number(amount),
+      });
+      onBanner?.({
+        type: 'success',
+        text: `Recharge ${data.status}: ${data.txn_id} (${data.operator} ${data.mobile} - ${formatINR(
+          data.amount
+        )})`,
+      });
+      setMobile('');
+      setAmount('');
+      await onRechargeSuccess?.();
+    } catch (err) {
+      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const renderTransactionAction = (txn) => {
     const activeComp = complaints.find(
       (c) => c.txn_id === txn.txn_id && ['PENDING', 'OPEN', 'IN_PROGRESS'].includes(c.status)
@@ -96,6 +131,79 @@ export default function RetailerTransactionsHubSection({
 
   return (
     <div className="space-y-4">
+      <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm">
+        <h2 className="text-sm font-bold text-slate-900 mb-4">New Mobile Recharge</h2>
+        <form onSubmit={handleRecharge} className="grid grid-cols-1 sm:grid-cols-5 gap-4 items-end">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Mobile Number
+            </label>
+            <input
+              type="text"
+              required
+              value={mobile}
+              onChange={(e) => setMobile(e.target.value)}
+              placeholder="9876543210"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Operator</label>
+            <select
+              value={operator}
+              onChange={(e) => setOperator(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              {OPERATORS.map((op) => (
+                <option key={op} value={op}>
+                  {op}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Circle</label>
+            <select
+              value={circle}
+              onChange={(e) => setCircle(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            >
+              {CIRCLES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Amount (₹)</label>
+            <input
+              type="number"
+              min="1"
+              step="0.01"
+              required
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="199"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submitting ? 'Submitting...' : 'Submit Recharge'}
+            </button>
+          </div>
+        </form>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap rounded-xl bg-white p-1 border border-slate-200 shadow-sm gap-1">
           <button
