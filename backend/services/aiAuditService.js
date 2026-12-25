@@ -684,9 +684,378 @@ async function getOpenHighRiskCount() {
   }
 }
 
+/**
+ * Collect strictly read-only live DB metrics for the Admin AI Chatbox.
+ * Never executes any INSERT/UPDATE/DELETE statements.
+ */
+async function getAdminLiveChatSnapshot() {
+  const todayStart = getRangeStartSql('today');
+
+  const [
+    auditSnapshot,
+    [txnSummaryRows],
+    [complaintSummaryRows],
+    [recentComplaintRows],
+    [fundSummaryRows],
+    [topFailedRetailerRows],
+  ] = await Promise.all([
+    runSqlAuditChecks('today'),
+    pool.execute(
+      `SELECT
+         COUNT(*) AS total_count,
+         SUM(CASE WHEN UPPER(status) = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
+         COALESCE(SUM(CASE WHEN UPPER(status) = 'SUCCESS' THEN amount ELSE 0 END), 0) AS success_amount,
+         SUM(CASE WHEN UPPER(status) = 'FAILED' THEN 1 ELSE 0 END) AS failed_count,
+         COALESCE(SUM(CASE WHEN UPPER(status) = 'FAILED' THEN amount ELSE 0 END), 0) AS failed_amount,
+         SUM(CASE WHEN UPPER(status) IN ('PENDING', 'ACCEPTED') THEN 1 ELSE 0 END) AS pending_count,
+         COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING', 'ACCEPTED') THEN amount ELSE 0 END), 0) AS pending_amount,
+         COALESCE(SUM(CASE WHEN UPPER(status) = 'SUCCESS' THEN COALESCE(admin_profit, net_profit_amount, 0) ELSE 0 END), 0) AS net_profit
+       FROM transactions
+       WHERE created_at >= ?`,
+      [todayStart]
+    ),
+    pool
+      .execute(
+        `SELECT COUNT(*) AS open_count
+         FROM complaints
+         WHERE UPPER(status) IN ('OPEN', 'PENDING', 'IN_PROGRESS')`
+      )
+      .catch(() => [[{ open_count: 0 }]]),
+    pool
+      .execute(
+        `SELECT c.id, c.txn_id, c.customer_no, c.status, c.reason, c.created_at,
+                u.name AS retailer_name, t.operator, t.amount
+         FROM complaints c
+         LEFT JOIN users u ON u.id = c.user_id
+         LEFT JOIN transactions t ON t.id = c.transaction_id
+         WHERE UPPER(c.status) IN ('OPEN', 'PENDING', 'IN_PROGRESS')
+         ORDER BY c.created_at DESC
+         LIMIT 8`
+      )
+      .catch(() => [[]]),
+    pool
+      .execute(
+        `SELECT COUNT(*) AS pending_count,
+                COALESCE(SUM(amount), 0) AS pending_amount
+         FROM fund_requests
+         WHERE UPPER(status) = 'PENDING'`
+      )
+      .catch(() => [[{ pending_count: 0, pending_amount: 0 }]]),
+    pool.execute(
+      `SELECT u.id AS user_id, u.name AS retailer_name,
+              COUNT(*) AS failed_count,
+              COALESCE(SUM(t.amount), 0) AS failed_amount
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       WHERE UPPER(t.status) = 'FAILED'
+         AND t.created_at >= ?
+       GROUP BY u.id, u.name
+       ORDER BY failed_count DESC, failed_amount DESC
+       LIMIT 5`,
+      [todayStart]
+    ),
+  ]);
+
+  const txRow = txnSummaryRows[0] || {};
+  const openAlerts = auditSnapshot.alerts.filter((a) => !a.reviewed);
+
+  const duplicateRecharges = openAlerts.filter((a) => a.alert_type === 'DUPLICATE_RECHARGE');
+  const duplicateWalletLoads = openAlerts.filter((a) => a.alert_type === 'DUPLICATE_WALLET_LOAD');
+  const stuckPending = openAlerts.filter((a) => a.alert_type === 'STUCK_PENDING');
+  const negativeMargins = openAlerts.filter((a) => a.alert_type === 'NEGATIVE_MARGIN');
+  const integrityAlerts = openAlerts.filter((a) =>
+    ['MISSING_REFUND', 'DOUBLE_REFUND', 'LEDGER_MISMATCH'].includes(a.alert_type)
+  );
+
+  return {
+    generated_at_ist: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    today_recharges: {
+      total_count: Number(txRow.total_count || 0),
+      success_count: Number(txRow.success_count || 0),
+      success_amount: round2(txRow.success_amount),
+      failed_count: Number(txRow.failed_count || 0),
+      failed_amount: round2(txRow.failed_amount),
+      pending_count: Number(txRow.pending_count || 0),
+      pending_amount: round2(txRow.pending_amount),
+      net_profit: round2(txRow.net_profit),
+    },
+    open_complaints_count: Number(complaintSummaryRows[0]?.open_count || 0),
+    recent_open_complaints: recentComplaintRows.map((c) => ({
+      id: c.id,
+      txn_id: c.txn_id,
+      customer_no: c.customer_no,
+      retailer_name: c.retailer_name || 'Unknown',
+      operator: c.operator || '-',
+      amount: round2(c.amount),
+      status: c.status,
+      reason: c.reason || '-',
+    })),
+    pending_fund_requests: {
+      count: Number(fundSummaryRows[0]?.pending_count || 0),
+      amount: round2(fundSummaryRows[0]?.pending_amount),
+    },
+    duplicate_recharge_alerts: duplicateRecharges.slice(0, 10).map((a) => ({
+      reference_id: a.reference_id,
+      retailer_name: a.retailer_name,
+      amount: a.amount,
+      reason: a.reason,
+    })),
+    duplicate_utr_alerts: duplicateWalletLoads.slice(0, 10).map((a) => ({
+      reference_id: a.reference_id,
+      retailer_name: a.retailer_name,
+      amount: a.amount,
+      reason: a.reason,
+    })),
+    stuck_pending_recharges: stuckPending.slice(0, 10).map((a) => ({
+      reference_id: a.reference_id,
+      retailer_name: a.retailer_name,
+      amount: a.amount,
+      reason: a.reason,
+    })),
+    top_failed_retailers: topFailedRetailerRows.map((r) => ({
+      user_id: r.user_id,
+      retailer_name: r.retailer_name,
+      failed_count: Number(r.failed_count || 0),
+      failed_amount: round2(r.failed_amount),
+    })),
+    negative_margin_rows: negativeMargins.slice(0, 10).map((a) => ({
+      reference_id: a.reference_id,
+      retailer_name: a.retailer_name,
+      amount: a.amount,
+      reason: a.reason,
+    })),
+    integrity_alerts_count: integrityAlerts.length,
+    audit_stats: auditSnapshot.stats,
+    vendor_breakdown: auditSnapshot.platformMetrics.vendors,
+  };
+}
+
+function buildChatRuleBasedReply(message, liveData) {
+  const q = String(message || '').toLowerCase().trim();
+  const r = liveData.today_recharges;
+
+  if (
+    q.includes('summary') ||
+    q.includes('aaj') ||
+    q.includes('today') ||
+    q.includes('report') ||
+    q.includes('overview') ||
+    q.includes('profit')
+  ) {
+    const lines = [
+      `**Aaj ka Live Business Summary (IST)**`,
+      `- **Success Recharges:** **${r.success_count}** txns (**${formatRs(r.success_amount)}**)`,
+      `- **Failed Recharges:** **${r.failed_count}** txns (**${formatRs(r.failed_amount)}**)`,
+      `- **Pending / Processing:** **${r.pending_count}** txns (**${formatRs(r.pending_amount)}**)`,
+      `- **Est. Net Profit (Today):** **${formatRs(r.net_profit)}**`,
+      `- **Open Complaints:** **${liveData.open_complaints_count}** | **Pending Fund Requests:** **${liveData.pending_fund_requests.count}** (**${formatRs(liveData.pending_fund_requests.amount)}**)`,
+      `- **Risk Alerts:** **${liveData.audit_stats.high_risk_open}** High-Risk, **${liveData.duplicate_recharge_alerts.length}** Dup Recharge, **${liveData.stuck_pending_recharges.length}** Stuck >10m`,
+    ];
+    if (liveData.negative_margin_rows.length > 0) {
+      lines.push(`- **Negative Margin Rows:** **${liveData.negative_margin_rows.length}** txn(s) par vendor loss detect hua hai.`);
+    }
+    return lines.join('\n');
+  }
+
+  if (q.includes('pending') || q.includes('stuck') || q.includes('processing')) {
+    const lines = [
+      `**Pending & Stuck Recharges Status**`,
+      `- **Total Live Pending/Processing (Today):** **${r.pending_count}** txns (**${formatRs(r.pending_amount)}**)`,
+      `- **Stuck > 10 Minutes:** **${liveData.stuck_pending_recharges.length}** txn(s)`,
+    ];
+    if (liveData.stuck_pending_recharges.length === 0) {
+      lines.push(`- Koi recharge 10 minutes se zyada stuck nahi hai.`);
+    } else {
+      for (const item of liveData.stuck_pending_recharges.slice(0, 6)) {
+        lines.push(`- **${item.reference_id}** (${item.retailer_name}, **${formatRs(item.amount)}**): ${item.reason}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  if (q.includes('duplicate') || q.includes('dup') || q.includes('utr') || q.includes('alert') || q.includes('fraud')) {
+    const totalDup =
+      liveData.duplicate_recharge_alerts.length + liveData.duplicate_utr_alerts.length;
+    const lines = [
+      `**Duplicate & Anomaly Alerts (Today)**`,
+      `- **Duplicate Recharges (5 min window):** **${liveData.duplicate_recharge_alerts.length}**`,
+      `- **Duplicate UTR / Wallet Load Alerts:** **${liveData.duplicate_utr_alerts.length}**`,
+      `- **Ledger / Refund Integrity Alerts:** **${liveData.integrity_alerts_count}**`,
+    ];
+    if (totalDup === 0 && liveData.integrity_alerts_count === 0) {
+      lines.push(`- Abhi koi duplicate recharge ya duplicate UTR alert nahi hai.`);
+    } else {
+      for (const item of [...liveData.duplicate_recharge_alerts, ...liveData.duplicate_utr_alerts].slice(0, 6)) {
+        lines.push(`- **${item.reference_id}** (${item.retailer_name}, **${formatRs(item.amount)}**): ${item.reason}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  if (q.includes('complaint') || q.includes('dispute') || q.includes('ticket')) {
+    const lines = [
+      `**Open Complaints & Disputes: ${liveData.open_complaints_count}**`,
+    ];
+    if (liveData.recent_open_complaints.length === 0) {
+      lines.push(`- Sabhi complaints resolved hain — abhi **0** open complaints hain.`);
+    } else {
+      for (const c of liveData.recent_open_complaints.slice(0, 6)) {
+        lines.push(
+          `- **#${c.id} (${c.status})** · Txn **${c.txn_id}** (${c.operator} ${formatRs(c.amount)}, ${c.customer_no}) — ${c.retailer_name}: ${c.reason}`
+        );
+      }
+    }
+    return lines.join('\n');
+  }
+
+  if (q.includes('fund') || q.includes('wallet') || q.includes('request') || q.includes('bank')) {
+    const lines = [
+      `**Pending Fund Requests & Wallet Alerts**`,
+      `- **Pending Fund Requests:** **${liveData.pending_fund_requests.count}** requests totaling **${formatRs(liveData.pending_fund_requests.amount)}**`,
+      `- **Duplicate UTR / Load Alerts:** **${liveData.duplicate_utr_alerts.length}**`,
+    ];
+    return lines.join('\n');
+  }
+
+  if (q.includes('fail') || q.includes('retailer') || q.includes('vendor') || q.includes('loss') || q.includes('margin')) {
+    const lines = [
+      `**Failures, Vendor Performance & Margin Loss (Today)**`,
+      `- **Total Failed:** **${r.failed_count}** txns (**${formatRs(r.failed_amount)}**)`,
+      `- **Negative Margin / Loss Rows:** **${liveData.negative_margin_rows.length}**`,
+    ];
+    if (liveData.top_failed_retailers.length > 0) {
+      lines.push(`- **Top Failed Retailers:**`);
+      for (const ret of liveData.top_failed_retailers) {
+        lines.push(`- ${ret.retailer_name}: **${ret.failed_count}** failed (**${formatRs(ret.failed_amount)}**)`);
+      }
+    }
+    if (liveData.vendor_breakdown.length > 0) {
+      lines.push(`- **Vendors:**`);
+      for (const v of liveData.vendor_breakdown.slice(0, 5)) {
+        lines.push(
+          `- **${v.vendor_name}**: **${v.total_txns}** txns (**${v.success_count}** success, **${v.failed_count}** failed, **${v.failure_rate_percent}%** fail rate)`
+        );
+      }
+    }
+    if (liveData.negative_margin_rows.length > 0) {
+      for (const nm of liveData.negative_margin_rows.slice(0, 3)) {
+        lines.push(`- Loss **${nm.reference_id}**: ${nm.reason}`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  return [
+    `**Recharge Station AI (Live Read-Only Snapshot)**`,
+    `- **Today Recharges:** **${r.total_count}** total — **${r.success_count}** Success (**${formatRs(r.success_amount)}**), **${r.failed_count}** Failed, **${r.pending_count}** Pending`,
+    `- **Pending Stuck >10m:** **${liveData.stuck_pending_recharges.length}** | **Dup Alerts:** **${liveData.duplicate_recharge_alerts.length + liveData.duplicate_utr_alerts.length}**`,
+    `- **Open Complaints:** **${liveData.open_complaints_count}** | **Pending Funds:** **${liveData.pending_fund_requests.count}** (**${formatRs(liveData.pending_fund_requests.amount)}**)`,
+    `- Poochhne ke liye try karein: *"Aaj ka summary"*, *"Pending / Stuck"*, *"Duplicate alerts"*, ya *"Open complaints"*.`,
+  ].join('\n');
+}
+
+async function callChatLlm(message, history, liveData) {
+  const geminiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  if (!geminiKey && !openaiKey) return null;
+
+  const safeHistory = Array.isArray(history)
+    ? history
+        .filter((h) => h && typeof h.text === 'string' && h.text.trim() !== '')
+        .slice(-6)
+    : [];
+
+  const systemInstruction = [
+    'You are the Recharge Station Admin AI Assistant (strictly read-only).',
+    'Answer in clear English or Hinglish matching the admin prompt, using short bullet points ("- ") and bold numbers ("**₹1,200.00**" or "**5**").',
+    'ONLY use facts and numbers present in the Live Database JSON below. NEVER invent counts, amounts, TXN IDs, or claim to modify wallet/database state.',
+    `Live Database JSON:\n${JSON.stringify(liveData)}`,
+  ].join('\n\n');
+
+  if (geminiKey) {
+    const contents = [
+      ...safeHistory.map((h) => ({
+        role: h.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: h.text.slice(0, 1000) }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: `${systemInstruction}\n\nAdmin Question: ${message}` }],
+      },
+    ];
+    const resp = await axios.post(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
+        geminiKey
+      )}`,
+      {
+        contents,
+        generationConfig: { temperature: 0.2, maxOutputTokens: 450 },
+      },
+      { timeout: 10000 }
+    );
+    const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (text) return { reply: text.trim(), ai_mode: 'gemini' };
+  }
+
+  if (openaiKey) {
+    const messages = [
+      { role: 'system', content: systemInstruction },
+      ...safeHistory.map((h) => ({
+        role: h.role === 'assistant' ? 'assistant' : 'user',
+        content: h.text.slice(0, 1000),
+      })),
+      { role: 'user', content: message },
+    ];
+    const resp = await axios.post(
+      'https://api.openai.com/v1/chat/completions',
+      {
+        model: 'gpt-4o-mini',
+        temperature: 0.2,
+        max_tokens: 450,
+        messages,
+      },
+      {
+        headers: { Authorization: `Bearer ${openaiKey}` },
+        timeout: 10000,
+      }
+    );
+    const text = resp.data?.choices?.[0]?.message?.content;
+    if (text) return { reply: text.trim(), ai_mode: 'openai' };
+  }
+
+  return null;
+}
+
+async function answerAdminChatQuestion(message, history = []) {
+  const cleanMsg = String(message || '').trim();
+  const liveData = await getAdminLiveChatSnapshot();
+  const fallbackReply = buildChatRuleBasedReply(cleanMsg, liveData);
+
+  try {
+    const llmResult = await callChatLlm(cleanMsg, history, liveData);
+    if (llmResult?.reply) {
+      return {
+        reply: llmResult.reply,
+        ai_mode: llmResult.ai_mode,
+        snapshot: liveData,
+      };
+    }
+  } catch (err) {
+    console.warn('[Admin-AI-Chat] LLM fallback to rule engine:', err.message);
+  }
+
+  return {
+    reply: fallbackReply,
+    ai_mode: 'rule_engine',
+    snapshot: liveData,
+  };
+}
+
 module.exports = {
   runSqlAuditChecks,
   generateAuditBriefing,
   answerAuditQuestion,
   getOpenHighRiskCount,
+  getAdminLiveChatSnapshot,
+  answerAdminChatQuestion,
 };

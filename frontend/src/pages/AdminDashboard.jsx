@@ -43,6 +43,7 @@ import AdminProfitBreakdownSection from '../components/margin/AdminProfitBreakdo
 import AdminMarginDiffSection from '../components/margin/AdminMarginDiffSection';
 import AdminVendorListSection from '../components/vendors/AdminVendorListSection';
 import AdminVendorTransactionsSection from '../components/vendors/AdminVendorTransactionsSection';
+import AdminAiChatbox from '../components/AdminAiChatbox';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
@@ -1699,6 +1700,15 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+      <AdminAiChatbox
+        alertBadgeCount={
+          highRiskAuditCount +
+          pendingRechargeCount +
+          processingCount +
+          pendingComplaintCount +
+          pendingFundCount
+        }
+      />
     </DashboardLayout>
   );
 }

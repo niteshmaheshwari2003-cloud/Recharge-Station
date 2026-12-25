@@ -8,7 +8,7 @@ const {
 } = require('../services/settlement');
 const { processLateSuccessReDebit } = require('../services/reDebitService');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
-const { getOpenHighRiskCount } = require('../services/aiAuditService');
+const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/aiAuditService');
 
 const router = express.Router();
 
@@ -2294,6 +2294,32 @@ router.get('/wallet-summary', async (req, res) => {
     });
   } catch (err) {
     console.error('Admin wallet summary error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/ai-chat', async (req, res) => {
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const history = Array.isArray(req.body?.history) ? req.body.history : [];
+
+  if (!message) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Please enter a message for the AI Assistant.',
+    });
+  }
+
+  try {
+    const result = await answerAdminChatQuestion(message, history);
+    return res.status(200).json({
+      status: 'OK',
+      read_only: true,
+      reply: result.reply,
+      ai_mode: result.ai_mode,
+      snapshot: result.snapshot,
+    });
+  } catch (err) {
+    console.error('Admin AI Chat error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
