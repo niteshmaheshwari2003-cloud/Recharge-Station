@@ -476,12 +476,19 @@ router.post('/forgot-password', async (req, res) => {
 
     console.log(`[PASSWORD_RESET][OTP] Email: ${email} | OTP: ${otp} (valid 10 minutes)`);
     try {
-      await sendOtpEmail(email, otp, { subject: 'Recharge Station Password Reset OTP' });
+      await sendOtpEmail(email, otp, {
+        subject: 'Recharge Station Password Reset OTP',
+        expiresMinutes: 10,
+      });
     } catch (mailErr) {
+      console.error(
+        `[PASSWORD_RESET][SMTP_ERROR] To: ${email} | Code: ${mailErr.code || 'ERR'} | Message: ${
+          mailErr.message
+        }`
+      );
       if (process.env.NODE_ENV === 'production') {
         throw mailErr;
       }
-      console.warn('[PASSWORD_RESET] Email send failed in non-production:', mailErr.message);
     }
     await recordAuthActivity(req, {
       userId: userRow.id,

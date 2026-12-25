@@ -25,7 +25,12 @@ async function getEffectiveSmtpConfig() {
   const port = Number(process.env.SMTP_PORT) || 587;
   const user = (process.env.SMTP_USER || '').trim();
   const pass = (process.env.SMTP_PASS || '').trim();
-  const from = (process.env.SMTP_FROM || user || 'no-reply@recharge-exchange.local').trim();
+  const from = (
+    process.env.MAIL_FROM ||
+    process.env.SMTP_FROM ||
+    user ||
+    'no-reply@recharge-station.local'
+  ).trim();
   const configured = Boolean(host && user && pass);
   return { configured, source: configured ? 'env' : 'console', host, port, user, pass, from };
 }
@@ -50,23 +55,39 @@ async function sendOtpEmail(toEmail, otp, options = {}) {
   const cfg = await getEffectiveSmtpConfig();
   const transporter = buildTransporter(cfg);
   const subject = options.subject || 'Your Recharge Station Login OTP';
+  const expiresMinutes = Number(options.expiresMinutes) || 5;
 
   if (!transporter) {
     console.log(
-      `[EmailOTP][DEV MODE] To: ${toEmail} | Subject: ${subject} | 6-digit OTP: ${otp} (valid 5 minutes)`
+      `[EmailOTP][DEV MODE] To: ${toEmail} | Subject: ${subject} | 6-digit OTP: ${otp} (valid ${expiresMinutes} minutes)`
     );
     return { delivered: false, mode: 'console' };
   }
 
-  await transporter.sendMail({
-    from: cfg.from,
-    to: toEmail,
-    subject,
-    text: `Your 6-digit verification OTP is: ${otp}. It expires in 5 minutes.`,
-    html: `<p>Your 6-digit verification OTP is: <strong>${otp}</strong></p><p>It expires in 5 minutes.</p>`,
-  });
-
-  return { delivered: true, mode: cfg.source || 'smtp' };
+  try {
+    const info = await transporter.sendMail({
+      from: cfg.from,
+      to: toEmail,
+      subject,
+      text: `Your Recharge Station 6-digit verification OTP is: ${otp}. It expires in ${expiresMinutes} minutes.`,
+      html: `<p>Your Recharge Station 6-digit verification OTP is: <strong>${otp}</strong></p><p>It expires in ${expiresMinutes} minutes.</p>`,
+    });
+    console.log(
+      `[SMTP][SENT] To: ${toEmail} | Subject: ${subject} | MessageId: ${info.messageId || 'ok'}`
+    );
+    return { delivered: true, mode: cfg.source || 'smtp', messageId: info.messageId || null };
+  } catch (err) {
+    console.error('[SMTP][ERROR] Failed to send OTP email:', {
+      to: toEmail,
+      host: cfg.host,
+      port: cfg.port,
+      source: cfg.source,
+      code: err.code || null,
+      responseCode: err.responseCode || null,
+      message: err.message,
+    });
+    throw err;
+  }
 }
 
 /**
@@ -88,21 +109,38 @@ async function sendTestEmail(toEmail, subject, message) {
     };
   }
 
-  const info = await transporter.sendMail({
-    from: cfg.from,
-    to: toEmail,
-    subject: cleanSubject,
-    text: cleanText,
-    html: `<p>${cleanText}</p>`,
-  });
+  try {
+    const info = await transporter.sendMail({
+      from: cfg.from,
+      to: toEmail,
+      subject: cleanSubject,
+      text: cleanText,
+      html: `<p>${cleanText}</p>`,
+    });
 
-  return {
-    delivered: true,
-    mode: cfg.source || 'smtp',
-    from: cfg.from,
-    messageId: info.messageId || null,
-    message: `Test email sent via ${cfg.host}:${cfg.port}.`,
-  };
+    console.log(
+      `[SMTP][SENT] To: ${toEmail} | Subject: ${cleanSubject} | MessageId: ${info.messageId || 'ok'}`
+    );
+
+    return {
+      delivered: true,
+      mode: cfg.source || 'smtp',
+      from: cfg.from,
+      messageId: info.messageId || null,
+      message: `Test email sent via ${cfg.host}:${cfg.port}.`,
+    };
+  } catch (err) {
+    console.error('[SMTP][ERROR] Failed to send test email:', {
+      to: toEmail,
+      host: cfg.host,
+      port: cfg.port,
+      source: cfg.source,
+      code: err.code || null,
+      responseCode: err.responseCode || null,
+      message: err.message,
+    });
+    throw err;
+  }
 }
 
 module.exports = {
