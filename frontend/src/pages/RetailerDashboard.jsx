@@ -251,7 +251,6 @@ export default function RetailerDashboard() {
 
   return (
     <DashboardLayout
-      title="Retailer Portal"
       subtitle={
         activeTab === 'recharge'
           ? 'Overview of your live balance, purchases, sales, and commission'

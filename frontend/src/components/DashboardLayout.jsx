@@ -258,7 +258,7 @@ export default function DashboardLayout({
       }
     }
     const flatMatch = tabs.find((t) => t.id === activeTab);
-    return flatMatch?.label || title;
+    return flatMatch?.label || title || 'Dashboard';
   }
 
   const walletDisplayValue =
@@ -680,10 +680,16 @@ export default function DashboardLayout({
                 }}
                 className="text-left shrink-0 group focus:outline-none"
               >
-                <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 group-hover:text-indigo-300">
+                <div
+                  className={
+                    title
+                      ? 'text-[10px] font-bold uppercase tracking-wider text-indigo-400 group-hover:text-indigo-300'
+                      : 'text-sm font-extrabold tracking-tight text-white group-hover:text-indigo-200 whitespace-nowrap'
+                  }
+                >
                   Recharge Station
                 </div>
-                <div className="text-sm font-bold text-white leading-tight">{title}</div>
+                {title && <div className="text-sm font-bold text-white leading-tight">{title}</div>}
               </button>
 
               <div className="hidden md:flex items-center gap-1">
