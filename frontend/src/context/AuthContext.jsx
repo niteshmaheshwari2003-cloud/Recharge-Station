@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import client from '../api/client';
+import { disconnectSocket } from '../socket';
 
 const AuthContext = createContext(null);
 
@@ -30,6 +31,7 @@ export function AuthProvider({ children }) {
       // Ignore sessionStorage errors
     }
     setUser(null);
+    disconnectSocket();
   }, []);
 
   const logout = useCallback(

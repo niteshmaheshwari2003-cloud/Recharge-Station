@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
+const { emitAdminNavCounts, emitToRoom } = require('../services/socketService');
 
 const router = express.Router();
 
@@ -155,6 +156,8 @@ router.post('/fund-requests', verifyToken, async (req, res) => {
       [insertResult.insertId]
     );
 
+    emitAdminNavCounts();
+
     return res.status(201).json({
       status: 'OK',
       fund_request: formatFundRequest(rows[0]),
@@ -299,6 +302,14 @@ router.put('/admin/fund-requests/:id', verifyToken, requireAdmin, async (req, re
        WHERE fr.id = ?`,
       [requestId]
     );
+
+    emitAdminNavCounts();
+    if (nextStatus === 'APPROVED' && creditResult?.closing_balance !== undefined) {
+      emitToRoom(`retailer:${fundReq.user_id}`, 'wallet:updated', {
+        user_id: fundReq.user_id,
+        wallet_balance: creditResult.closing_balance,
+      });
+    }
 
     return res.status(200).json({
       status: 'OK',

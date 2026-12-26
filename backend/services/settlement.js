@@ -2,6 +2,7 @@ const pool = require('../config/db');
 const { scheduleUserCallback } = require('./userCallbackService');
 const { releaseDuplicateGuard } = require('./dupGuard');
 const { restoreStockInTx } = require('./stockService');
+const { emitRechargeUpdated } = require('./socketService');
 
 const VALID_FINAL_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
 
@@ -373,6 +374,11 @@ async function finalizeTransaction(
     if (finalStatus === 'SUCCESS' || finalStatus === 'FAILED') {
       scheduleUserCallback(txnId);
     }
+    await emitRechargeUpdated({
+      txnId,
+      userId: row.user_id,
+      refunded: finalStatus === 'FAILED',
+    });
     return {
       found: true,
       updated: true,

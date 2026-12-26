@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const http = require('http');
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
@@ -17,6 +18,7 @@ const {
   executeRechargeRequest,
 } = require('./services/rechargeService');
 const { getJwtSecret, verifyToken } = require('./middleware/auth');
+const { attachSocketServer } = require('./services/socketService');
 const authRoutes = require('./routes/authRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
@@ -337,6 +339,9 @@ app.post('/api/v1/callback/supplier', async (req, res) => {
 });
 
 const PORT = Number(process.env.PORT) || 5000;
-app.listen(PORT, () => {
-  console.log(`Recharge Station API listening on port ${PORT}`);
+const httpServer = http.createServer(app);
+attachSocketServer(httpServer);
+
+httpServer.listen(PORT, () => {
+  console.log(`Recharge Station API + Socket.io listening on port ${PORT}`);
 });

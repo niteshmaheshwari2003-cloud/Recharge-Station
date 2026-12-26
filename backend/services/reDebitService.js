@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const { scheduleUserCallback } = require('./userCallbackService');
+const { emitRechargeUpdated } = require('./socketService');
 
 /**
  * Atomically convert an already-refunded FAILED transaction into SUCCESS:
@@ -239,6 +240,11 @@ async function processLateSuccessReDebit(identifier, opTxnId = null, sourceNote 
     await conn.commit();
     if (result?.re_debited && result?.txn_id) {
       scheduleUserCallback(result.txn_id);
+      await emitRechargeUpdated({
+        txnId: result.txn_id,
+        userId: result.user_id,
+        walletBalance: result.wallet_after,
+      });
     }
     return result;
   } catch (err) {

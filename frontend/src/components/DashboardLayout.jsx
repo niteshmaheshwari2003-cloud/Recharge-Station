@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import client from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
+import { getSocket } from '../socket';
 import AutoRefreshControl from './AutoRefreshControl';
 import AppFooter from './AppFooter';
 import { formatINR } from '../utils/formatters';
@@ -228,6 +229,30 @@ export default function DashboardLayout({
       fetchWalletSummary(refreshEvent.manual);
     }
   }, [refreshEvent, fetchWalletSummary]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock || !user) return undefined;
+
+    const handleWalletEvent = (payload) => {
+      if (!isAdmin && payload?.wallet_balance !== undefined && payload?.wallet_balance !== null) {
+        setWalletSummary((prev) => ({
+          ...(prev || { credit: 0 }),
+          wallet: Number(payload.wallet_balance),
+        }));
+      } else {
+        fetchWalletSummary(false);
+      }
+    };
+
+    sock.on('wallet:updated', handleWalletEvent);
+    sock.on('recharge:updated', handleWalletEvent);
+
+    return () => {
+      sock.off('wallet:updated', handleWalletEvent);
+      sock.off('recharge:updated', handleWalletEvent);
+    };
+  }, [user, isAdmin, fetchWalletSummary]);
 
   useEffect(() => {
     function handleOutsideClick(e) {

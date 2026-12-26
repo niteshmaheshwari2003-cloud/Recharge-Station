@@ -7,6 +7,7 @@ const {
   StockValidationError,
   reserveAndDeductStockInTx,
 } = require('./stockService');
+const { emitRechargeUpdated } = require('./socketService');
 
 class RechargeRequestError extends Error {
   constructor(statusCode, status, message, extra = {}, errorCode = null) {
@@ -247,6 +248,12 @@ async function executeRechargeRequest({
     } catch (alertErr) {
       console.error('[WA-Alert] Error checking low balance:', alertErr.message);
     }
+
+    emitRechargeUpdated({
+      txnId,
+      userId,
+      walletBalance: closingBalance,
+    }).catch(() => {});
 
     return {
       txn_id: txnId,

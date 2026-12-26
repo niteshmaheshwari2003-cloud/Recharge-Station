@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import client from '../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from '../components/AutoRefreshControl';
@@ -156,6 +157,47 @@ export default function RetailerDashboard() {
       loadData(true, false);
     }
   }, [activeTab, loadData]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setTransactions((prev) => {
+        const exists = prev.some((row) => row.txn_id === payload.txn_id);
+        if (exists) {
+          return mergeTransactionSocketUpdate(prev, payload);
+        }
+        return prev;
+      });
+      if (payload.wallet_balance !== undefined && payload.wallet_balance !== null) {
+        const nextBal = Number(payload.wallet_balance);
+        setSummaryData((prev) => (prev ? { ...prev, currentWalletBalance: nextBal } : prev));
+        setWalletRefreshKey((k) => k + 1);
+      }
+      if (payload.status === 'SUCCESS' || payload.status === 'FAILED') {
+        loadSummary(summaryRange, true);
+      }
+    };
+
+    const handleWalletUpdated = (payload) => {
+      if (payload?.wallet_balance !== undefined && payload?.wallet_balance !== null) {
+        const nextBal = Number(payload.wallet_balance);
+        setSummaryData((prev) => (prev ? { ...prev, currentWalletBalance: nextBal } : prev));
+        setWalletRefreshKey((k) => k + 1);
+      }
+      loadSummary(summaryRange, true);
+    };
+
+    sock.on('recharge:updated', handleRechargeUpdated);
+    sock.on('wallet:updated', handleWalletUpdated);
+
+    return () => {
+      sock.off('recharge:updated', handleRechargeUpdated);
+      sock.off('wallet:updated', handleWalletUpdated);
+    };
+  }, [loadSummary, summaryRange]);
 
   const pendingComplaintsCount = useMemo(
     () => complaints.filter((c) => c.status === 'PENDING').length,

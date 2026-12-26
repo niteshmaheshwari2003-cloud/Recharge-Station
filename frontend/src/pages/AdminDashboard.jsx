@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import client from '../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import DashboardLayout from '../components/DashboardLayout';
@@ -318,6 +319,57 @@ export default function AdminDashboard() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [pollNavCounts]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleNavCounts = (counts) => {
+      if (!counts) return;
+      if (counts.pendingRecharges !== undefined || counts.pendingRechargeCount !== undefined) {
+        setPendingRechargeCount(
+          Number(counts.pendingRecharges ?? counts.pendingRechargeCount ?? 0)
+        );
+      }
+      if (counts.processingCount !== undefined) {
+        setProcessingCount(Number(counts.processingCount || 0));
+      }
+      if (counts.openComplaints !== undefined || counts.pendingComplaintsCount !== undefined) {
+        setPendingComplaintCount(
+          Number(counts.openComplaints ?? counts.pendingComplaintsCount ?? 0)
+        );
+      }
+      if (
+        counts.pendingFundRequests !== undefined ||
+        counts.pendingFundRequestsCount !== undefined ||
+        counts.pendingWalletRequests !== undefined
+      ) {
+        const fundPending = Number(
+          counts.pendingFundRequests ??
+            counts.pendingFundRequestsCount ??
+            counts.pendingWalletRequests ??
+            0
+        );
+        setPendingFundCount(fundPending);
+        setDaybookPendingCount(
+          counts.daybookPendingCount !== undefined ? Number(counts.daybookPendingCount) : fundPending
+        );
+      }
+    };
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setTransactions((prev) => mergeTransactionSocketUpdate(prev, payload));
+    };
+
+    sock.on('admin:nav-counts', handleNavCounts);
+    sock.on('recharge:updated', handleRechargeUpdated);
+
+    return () => {
+      sock.off('admin:nav-counts', handleNavCounts);
+      sock.off('recharge:updated', handleRechargeUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     if (refreshEvent.tick > 0) {

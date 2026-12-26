@@ -4,6 +4,7 @@ const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
 const { autoResolvePendingComplaints } = require('../services/settlement');
 const { scheduleVendorComplaintForward } = require('../services/vendorComplaintService');
+const { emitAdminNavCounts } = require('../services/socketService');
 
 const router = express.Router();
 
@@ -265,6 +266,8 @@ router.post('/complaints', verifyToken, async (req, res) => {
       return res.status(result.statusCode).json(result.payload);
     }
 
+    emitAdminNavCounts();
+
     return res.status(201).json({
       status: 'OK',
       complaint: result.complaint,
@@ -515,6 +518,8 @@ router.post('/admin/complaints', verifyToken, requireAdmin, async (req, res) => 
       return res.status(result.statusCode).json(result.payload);
     }
 
+    emitAdminNavCounts();
+
     return res.status(201).json({
       status: 'OK',
       complaint: result.complaint,
@@ -561,6 +566,8 @@ router.put('/admin/complaints/:id', verifyToken, requireAdmin, async (req, res) 
     }
 
     const updatedRow = await fetchJoinedComplaintById(complaintId);
+
+    emitAdminNavCounts();
 
     return res.status(200).json({
       status: 'OK',
@@ -639,6 +646,7 @@ router.post('/admin/complaints/:id/auto-check', verifyToken, requireAdmin, async
     }
 
     const updatedRow = await fetchJoinedComplaintById(complaintId);
+    emitAdminNavCounts();
     return res.status(200).json({
       status: 'OK',
       outcome,
@@ -680,6 +688,7 @@ router.put('/admin/complaints/:id/reject', verifyToken, requireAdmin, async (req
     }
 
     const updatedRow = await fetchJoinedComplaintById(complaintId);
+    emitAdminNavCounts();
     return res.status(200).json({
       status: 'OK',
       complaint: formatComplaint(updatedRow),

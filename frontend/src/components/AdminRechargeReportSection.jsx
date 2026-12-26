@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import client, { downloadTransactionsCsv } from '../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../socket';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from './AutoRefreshControl';
 import LivePollToggle from './LivePollToggle';
@@ -146,8 +147,23 @@ export default function AdminRechargeReportSection({
     fetchSilent,
     hasPendingRows,
     alwaysPoll: isLiveReportTab,
-    intervalMs: 6000,
+    intervalMs: 10000,
   });
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setTransactions((prev) => mergeTransactionSocketUpdate(prev, payload));
+    };
+
+    sock.on('recharge:updated', handleRechargeUpdated);
+    return () => {
+      sock.off('recharge:updated', handleRechargeUpdated);
+    };
+  }, []);
 
   function handleSearch(e) {
     e.preventDefault();
@@ -492,7 +508,7 @@ export default function AdminRechargeReportSection({
             <LivePollToggle
               enabled={livePollingEnabled}
               activelyPolling={isActivelyPolling}
-              intervalSeconds={6}
+              intervalSeconds={10}
               onToggle={() => setLivePollingEnabled((prev) => !prev)}
             />
             <div className="text-xs text-slate-500">

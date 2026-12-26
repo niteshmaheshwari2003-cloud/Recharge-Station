@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client, { downloadAdminReportCsv } from '../../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../../socket';
 import StatusBadge from '../StatusBadge';
 import LivePollToggle from '../LivePollToggle';
 import { useSilentTransactionPolling } from '../../hooks/useSilentTransactionPolling';
@@ -108,8 +109,23 @@ export default function AdminMasterTransactionsReportSection({
     fetchSilent,
     hasPendingRows,
     alwaysPoll: false,
-    intervalMs: 8000,
+    intervalMs: 10000,
   });
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setTransactions((prev) => mergeTransactionSocketUpdate(prev, payload));
+    };
+
+    sock.on('recharge:updated', handleRechargeUpdated);
+    return () => {
+      sock.off('recharge:updated', handleRechargeUpdated);
+    };
+  }, []);
 
   function handleSearch(e) {
     e.preventDefault();

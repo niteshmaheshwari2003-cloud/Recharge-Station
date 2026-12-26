@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../socket';
 import StatusBadge from './StatusBadge';
 import LivePollToggle from './LivePollToggle';
 import ManualActionModal from './ManualActionModal';
@@ -76,8 +77,23 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
     fetchSilent,
     hasPendingRows,
     alwaysPoll: false,
-    intervalMs: 8000,
+    intervalMs: 10000,
   });
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setResults((prev) => mergeTransactionSocketUpdate(prev, payload));
+    };
+
+    sock.on('recharge:updated', handleRechargeUpdated);
+    return () => {
+      sock.off('recharge:updated', handleRechargeUpdated);
+    };
+  }, []);
 
   function handleClear() {
     setSearchBy('ALL');

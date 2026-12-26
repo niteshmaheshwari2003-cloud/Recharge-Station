@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import client from '../../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../../socket';
 import AutoRefreshControl from '../AutoRefreshControl';
 import StatusBadge from '../StatusBadge';
 import TransactionsTable from '../TransactionsTable';
@@ -81,6 +82,21 @@ export default function RetailerTransactionsHubSection({
       runSearch('', 'ALL');
     }
   }, [subTab, hasSearched, runSearch]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleRechargeUpdated = (payload) => {
+      if (!payload?.txn_id) return;
+      setSearchResults((prev) => mergeTransactionSocketUpdate(prev, payload));
+    };
+
+    sock.on('recharge:updated', handleRechargeUpdated);
+    return () => {
+      sock.off('recharge:updated', handleRechargeUpdated);
+    };
+  }, []);
 
   const pendingComplaintsCount = useMemo(
     () => complaints.filter((c) => c.status === 'PENDING').length,
