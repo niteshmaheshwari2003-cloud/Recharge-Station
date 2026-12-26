@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import client, { downloadAdminReportCsv } from '../../api/client';
 import StatusBadge from '../StatusBadge';
+import LivePollToggle from '../LivePollToggle';
+import { useSilentTransactionPolling } from '../../hooks/useSilentTransactionPolling';
 import { OPERATORS } from '../../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
 
@@ -69,25 +71,45 @@ export default function AdminMasterTransactionsReportSection({
     return params;
   }, []);
 
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
-    try {
-      const { data } = await client.get('/admin/reports/transactions', {
-        params: buildParams(applied, page, limit),
-      });
-      setTransactions(data.transactions || []);
-      setTotal(Number(data.total || 0));
-      if (data.summary) setSummary(data.summary);
-    } catch (err) {
-      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load transactions') });
-    } finally {
-      setLoading(false);
-    }
-  }, [applied, page, limit, buildParams, onBanner]);
+  const fetchReport = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const { data } = await client.get('/admin/reports/transactions', {
+          params: buildParams(applied, page, limit),
+        });
+        setTransactions(data.transactions || []);
+        setTotal(Number(data.total || 0));
+        if (data.summary) setSummary(data.summary);
+      } catch (err) {
+        if (!silent) {
+          onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load transactions') });
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [applied, page, limit, buildParams, onBanner]
+  );
 
   useEffect(() => {
-    fetchReport();
+    fetchReport(false);
   }, [fetchReport]);
+
+  const hasPendingRows = transactions.some(
+    (t) => t.status === 'PENDING' || t.status === 'ACCEPTED'
+  );
+  const fetchSilent = useCallback(() => fetchReport(true), [fetchReport]);
+  const {
+    livePollingEnabled,
+    setLivePollingEnabled,
+    isActivelyPolling,
+  } = useSilentTransactionPolling({
+    fetchSilent,
+    hasPendingRows,
+    alwaysPoll: false,
+    intervalMs: 8000,
+  });
 
   function handleSearch(e) {
     e.preventDefault();
@@ -324,11 +346,19 @@ export default function AdminMasterTransactionsReportSection({
       </form>
 
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-slate-900">
             All Transactions & Stuck Pending Report
           </h2>
-          <span className="text-xs text-slate-500">{total} transaction(s)</span>
+          <div className="flex items-center gap-3">
+            <LivePollToggle
+              enabled={livePollingEnabled}
+              activelyPolling={isActivelyPolling}
+              intervalSeconds={8}
+              onToggle={() => setLivePollingEnabled((prev) => !prev)}
+            />
+            <span className="text-xs text-slate-500">{total} transaction(s)</span>
+          </div>
         </div>
 
         {loading ? (

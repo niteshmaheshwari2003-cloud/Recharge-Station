@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
 import StatusBadge from './StatusBadge';
+import LivePollToggle from './LivePollToggle';
 import ManualActionModal from './ManualActionModal';
 import TransactionTraceModal from './TransactionTraceModal';
+import { useSilentTransactionPolling } from '../hooks/useSilentTransactionPolling';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const SEARCH_BY_OPTIONS = [
@@ -28,8 +30,8 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
   const [traceTarget, setTraceTarget] = useState(null);
 
   const runSearch = useCallback(
-    async (overrides = null) => {
-      setLoading(true);
+    async (overrides = null, silent = false) => {
+      if (!silent) setLoading(true);
       const effectiveBy = overrides?.searchBy ?? searchBy;
       const effectiveTerm = overrides?.searchTerm ?? searchTerm;
       const effectiveFrom = overrides?.fromDate ?? fromDate;
@@ -48,17 +50,34 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
         setResults(data.transactions || []);
         setTotal(Number(data.total ?? (data.transactions || []).length));
       } catch (err) {
-        onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to search transactions') });
+        if (!silent) {
+          onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to search transactions') });
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [searchBy, searchTerm, fromDate, toDate, onBanner]
   );
 
   useEffect(() => {
-    runSearch();
+    runSearch(null, false);
   }, [runSearch]);
+
+  const hasPendingRows = results.some(
+    (t) => t.status === 'PENDING' || t.status === 'ACCEPTED'
+  );
+  const fetchSilent = useCallback(() => runSearch(null, true), [runSearch]);
+  const {
+    livePollingEnabled,
+    setLivePollingEnabled,
+    isActivelyPolling,
+  } = useSilentTransactionPolling({
+    fetchSilent,
+    hasPendingRows,
+    alwaysPoll: false,
+    intervalMs: 8000,
+  });
 
   function handleClear() {
     setSearchBy('ALL');
@@ -157,9 +176,17 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
 
       {/* Results Table */}
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900">Matching Transactions</h3>
-          <span className="text-xs text-slate-500">{total} match(es)</span>
+          <div className="flex items-center gap-3">
+            <LivePollToggle
+              enabled={livePollingEnabled}
+              activelyPolling={isActivelyPolling}
+              intervalSeconds={8}
+              onToggle={() => setLivePollingEnabled((prev) => !prev)}
+            />
+            <span className="text-xs text-slate-500">{total} match(es)</span>
+          </div>
         </div>
 
         {loading ? (

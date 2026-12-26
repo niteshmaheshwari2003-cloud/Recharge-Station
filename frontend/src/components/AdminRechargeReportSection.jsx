@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import client, { downloadTransactionsCsv } from '../api/client';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from './AutoRefreshControl';
+import LivePollToggle from './LivePollToggle';
 import StatusBadge from './StatusBadge';
 import ManualActionModal from './ManualActionModal';
 import TransactionTraceModal from './TransactionTraceModal';
 import AdminBulkActionBar from './AdminBulkActionBar';
+import { useSilentTransactionPolling } from '../hooks/useSilentTransactionPolling';
 import { CIRCLES, OPERATORS } from '../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
@@ -91,7 +93,9 @@ export default function AdminRechargeReportSection({
         setTransactions(data.transactions || []);
         setTotal(Number(data.total || 0));
       } catch (err) {
-        onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load recharge report') });
+        if (!silent) {
+          onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load recharge report') });
+        }
       } finally {
         if (!silent) setLoading(false);
       }
@@ -123,6 +127,27 @@ export default function AdminRechargeReportSection({
       fetchReport(!refreshEvent.manual);
     }
   }, [refreshEvent, fetchReport]);
+
+  const hasPendingRows = useMemo(
+    () => transactions.some((t) => t.status === 'PENDING' || t.status === 'ACCEPTED'),
+    [transactions]
+  );
+
+  const isLiveReportTab =
+    title === 'Live RechargeReport' || presetStatus === 'PENDING' || presetStatus === 'ACCEPTED';
+
+  const fetchSilent = useCallback(() => fetchReport(true), [fetchReport]);
+
+  const {
+    livePollingEnabled,
+    setLivePollingEnabled,
+    isActivelyPolling,
+  } = useSilentTransactionPolling({
+    fetchSilent,
+    hasPendingRows,
+    alwaysPoll: isLiveReportTab,
+    intervalMs: 6000,
+  });
 
   function handleSearch(e) {
     e.preventDefault();
@@ -463,8 +488,16 @@ export default function AdminRechargeReportSection({
             </select>
             <span>entries</span>
           </div>
-          <div className="text-xs text-slate-500">
-            Showing {startEntry} to {endEntry} of {total} entries
+          <div className="flex flex-wrap items-center gap-3">
+            <LivePollToggle
+              enabled={livePollingEnabled}
+              activelyPolling={isActivelyPolling}
+              intervalSeconds={6}
+              onToggle={() => setLivePollingEnabled((prev) => !prev)}
+            />
+            <div className="text-xs text-slate-500">
+              Showing {startEntry} to {endEntry} of {total} entries
+            </div>
           </div>
         </div>
 
