@@ -38,6 +38,7 @@ const retailerReportRoutes = require('./routes/retailerReportRoutes');
 const adminReportsRoutes = require('./routes/adminReportsRoutes');
 const aiAuditRoutes = require('./routes/aiAuditRoutes');
 const stockRoutes = require('./routes/stockRoutes');
+const planRoutes = require('./routes/planRoutes');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
 const app = express();
@@ -77,6 +78,8 @@ app.use('/api/v1', twoFactorRoutes);
 app.use('/api/v1', whatsappRoutes);
 app.use('/api/v1', stockRoutes);
 app.use('/api', stockRoutes);
+app.use('/api/v1', planRoutes);
+app.use('/api', planRoutes);
 app.use('/api/v1', developerApiRoutes);
 
 /**

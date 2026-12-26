@@ -4,6 +4,7 @@ import AutoRefreshControl from '../AutoRefreshControl';
 import StatusBadge from '../StatusBadge';
 import TransactionsTable from '../TransactionsTable';
 import RetailerRechargeReportSection from './RetailerRechargeReportSection';
+import PlanSelectorModal from './PlanSelectorModal';
 import { CIRCLES, OPERATORS } from '../../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
 
@@ -25,6 +26,7 @@ export default function RetailerTransactionsHubSection({
   const [submitting, setSubmitting] = useState(false);
   const [matchedStock, setMatchedStock] = useState(null);
   const [stockLoading, setStockLoading] = useState(false);
+  const [planModalState, setPlanModalState] = useState({ open: false, mode: 'browse' });
 
   const [searchTerm, setSearchTerm] = useState('');
   const [searchStatus, setSearchStatus] = useState('ALL');
@@ -199,7 +201,25 @@ export default function RetailerTransactionsHubSection({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Amount (₹)</label>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label className="block text-xs font-semibold text-slate-600">Amount (₹)</label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPlanModalState({ open: true, mode: 'browse' })}
+                  className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+                >
+                  Browse Plans
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlanModalState({ open: true, mode: 'roffer' })}
+                  className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                >
+                  R-Offer
+                </button>
+              </div>
+            </div>
             <input
               type="number"
               min="1"
@@ -552,6 +572,19 @@ export default function RetailerTransactionsHubSection({
           )}
         </div>
       )}
+
+      <PlanSelectorModal
+        open={planModalState.open}
+        initialMode={planModalState.mode}
+        operator={operator}
+        circle={circle}
+        mobile={mobile}
+        onSelectPlan={(plan) => {
+          setAmount(String(plan.price));
+          setPlanModalState({ open: false, mode: 'browse' });
+        }}
+        onClose={() => setPlanModalState((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }
