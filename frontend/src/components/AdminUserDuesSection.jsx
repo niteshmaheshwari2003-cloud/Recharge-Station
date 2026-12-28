@@ -66,7 +66,7 @@ export default function AdminUserDuesSection({ users = [], onWalletUpdated, onBa
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="rounded-xl bg-rose-50 border border-rose-200 p-5">
-          <div className="text-xs font-bold uppercase text-rose-700">Retailers With Negative Dues</div>
+          <div className="text-xs font-bold uppercase text-rose-700">Partners With Negative Dues</div>
           <div className="mt-1.5 text-2xl font-bold text-rose-800">{negativeUsers.length}</div>
         </div>
         <div className="rounded-xl bg-white border border-slate-200 p-5 shadow-sm">
@@ -82,7 +82,7 @@ export default function AdminUserDuesSection({ users = [], onWalletUpdated, onBa
 
         {negativeUsers.length === 0 ? (
           <div className="py-10 text-center text-sm text-emerald-700 font-medium">
-            No retailers currently owe negative balance dues.
+            No partners currently owe negative balance dues.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -90,7 +90,7 @@ export default function AdminUserDuesSection({ users = [], onWalletUpdated, onBa
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">User ID</th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Partner</th>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
                     Current Balance (Dues)

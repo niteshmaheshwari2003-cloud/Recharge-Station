@@ -58,7 +58,7 @@ export default function AdminRetailerSalesReportSection({ onBanner }) {
       setTotal(Number(data.total || 0));
       if (data.summary) setSummary(data.summary);
     } catch (err) {
-      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load Retailer Sales') });
+      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load Partner Sales') });
     } finally {
       setLoading(false);
     }
@@ -116,7 +116,7 @@ export default function AdminRetailerSalesReportSection({ onBanner }) {
     <div className="space-y-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
-          <div className="text-[11px] font-bold uppercase text-slate-500">Total Retailers</div>
+          <div className="text-[11px] font-bold uppercase text-slate-500">Total Partners</div>
           <div className="mt-1 text-xl font-bold text-slate-900">{summary.total_retailers}</div>
           <div className="text-xs text-slate-500">
             Float: {formatINR(summary.total_wallet_balance)}
@@ -183,7 +183,7 @@ export default function AdminRetailerSalesReportSection({ onBanner }) {
         </div>
         <div>
           <label className="block text-xs font-semibold text-slate-600 mb-1">
-            Search Retailer
+            Search Partner
           </label>
           <input
             type="text"
@@ -234,22 +234,22 @@ export default function AdminRetailerSalesReportSection({ onBanner }) {
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900">
-            Retailer-wise Sales & Performance Report
+            Partner-wise Sales & Performance Report
           </h2>
-          <span className="text-xs text-slate-500">{total} retailer(s)</span>
+          <span className="text-xs text-slate-500">{total} partner(s)</span>
         </div>
 
         {loading ? (
-          <div className="py-10 text-center text-sm text-slate-500">Loading retailer sales...</div>
+          <div className="py-10 text-center text-sm text-slate-500">Loading partner sales...</div>
         ) : rows.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-500">No retailers found.</div>
+          <div className="py-10 text-center text-sm text-slate-500">No partners found.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-xs">
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">
-                    Retailer Name / Shop
+                    Partner Name / Shop
                   </th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">
                     Email / Mobile

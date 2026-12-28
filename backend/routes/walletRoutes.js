@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
 
 const router = express.Router();
@@ -31,7 +31,7 @@ function formatFundRequestRow(row) {
   };
 }
 
-router.post('/retailer/fund-requests', verifyToken, async (req, res) => {
+router.post('/retailer/fund-requests', verifyToken, requireKycApproved, async (req, res) => {
   const rawBankId = req.body?.bank_id ?? req.body?.company_bank_id ?? null;
   const bankId =
     rawBankId !== null && rawBankId !== undefined && String(rawBankId).trim() !== ''
@@ -146,7 +146,7 @@ router.post('/retailer/fund-requests', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/retailer/fund-requests', verifyToken, async (req, res) => {
+router.get('/retailer/fund-requests', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT fr.*, u.name AS user_name, u.email AS user_email,
@@ -522,7 +522,7 @@ router.post('/admin/users/:id/wallet-adjust', verifyToken, requireAdmin, async (
   }
 });
 
-router.get('/retailer/wallet-summary', verifyToken, async (req, res) => {
+router.get('/retailer/wallet-summary', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       'SELECT id, wallet_balance FROM users WHERE id = ? LIMIT 1',

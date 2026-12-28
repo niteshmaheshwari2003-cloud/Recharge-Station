@@ -84,7 +84,7 @@ export default function AdminMarginsSection({ onBanner }) {
             User Margin &amp; Package Commission Slabs
           </h2>
           <p className="text-xs text-slate-500">
-            Retailers automatically earn this percentage into their wallet when a recharge succeeds.
+            Partners automatically earn this percentage into their wallet when a recharge succeeds.
           </p>
         </div>
 

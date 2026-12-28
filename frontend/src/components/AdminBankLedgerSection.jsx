@@ -221,7 +221,7 @@ export default function AdminBankLedgerSection({ onBanner }) {
           <div>
             <h2 className="text-sm font-bold text-slate-900">Bank Settlement &amp; Fund Ledger</h2>
             <p className="text-xs text-slate-500">
-              Consolidated log of approved retailer fund loads, VAN auto-loads, and vendor bank settlements.
+              Consolidated log of approved partner fund loads, VAN auto-loads, and vendor bank settlements.
             </p>
           </div>
           <span className="text-xs text-slate-500">{entries.length} record(s)</span>

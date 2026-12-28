@@ -204,7 +204,7 @@ export default function AdminProfitRoiSection({ onBanner }) {
 
             <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
               <div className="text-[11px] font-semibold uppercase text-slate-500">
-                Retailer Comm Paid
+                Partner Comm Paid
               </div>
               <div className="mt-1.5 text-xl font-bold text-amber-700">
                 {formatINR(summary.total_retailer_commission || 0)}
@@ -478,18 +478,18 @@ export default function AdminProfitRoiSection({ onBanner }) {
           <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200">
               <h2 className="text-sm font-bold text-slate-900">
-                Top 10 Retailers by Turnover & Net Profit
+                Top 10 Partners by Turnover & Net Profit
               </h2>
             </div>
             {topRetailers.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500">No retailer activity yet.</div>
+              <div className="py-8 text-center text-xs text-slate-500">No partner activity yet.</div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="min-w-full divide-y divide-slate-200 text-sm">
                   <thead className="bg-slate-50">
                     <tr>
                       <th className="px-4 py-3 text-left font-semibold text-slate-600">#</th>
-                      <th className="px-4 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                      <th className="px-4 py-3 text-left font-semibold text-slate-600">Partner</th>
                       <th className="px-4 py-3 text-right font-semibold text-slate-600">
                         Success Txns
                       </th>

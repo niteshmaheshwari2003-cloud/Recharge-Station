@@ -133,6 +133,16 @@ function NavIcon({ name }) {
           />
         </svg>
       );
+    case 'search':
+      return (
+        <svg className={cls} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"
+          />
+        </svg>
+      );
     default:
       return null;
   }
@@ -320,7 +330,7 @@ export default function DashboardLayout({
           }}
           title={
             isAdmin
-              ? `Total Retailer Wallet${
+              ? `Total Partner Wallet${
                   walletSummary?.adminOwn !== undefined
                     ? ` (Admin Own: ${formatINR(walletSummary.adminOwn)})`
                     : ''
@@ -348,7 +358,7 @@ export default function DashboardLayout({
             }}
             title={
               isAdmin
-                ? 'Total Retailer Credit / Negative Dues — Click to inspect Dues'
+                ? 'Total Partner Credit / Negative Dues — Click to inspect Dues'
                 : 'Credit / Negative Dues — Click to open Add Money'
             }
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -437,7 +447,11 @@ export default function DashboardLayout({
                     setOpenMenuId(null);
                     onWalletClick?.();
                   }}
-                  title="Total Retailer Wallet — Click to open Users & Wallet"
+                  title={
+                    isAdmin
+                      ? 'Total Partner Wallet — Click to open Users & Wallet'
+                      : 'My Live Wallet Balance — Click to open Add Money'
+                  }
                   className="text-right px-2 py-0.5 rounded-lg hover:bg-slate-50 transition-colors"
                 >
                   <div className="text-[10px] italic font-semibold text-slate-500 leading-tight">
@@ -458,7 +472,11 @@ export default function DashboardLayout({
                     setOpenMenuId(null);
                     onCreditClick?.();
                   }}
-                  title="Total Retailer Credit / Dues — Click to inspect Dues"
+                  title={
+                    isAdmin
+                      ? 'Total Partner Credit / Dues — Click to inspect Dues'
+                      : 'My Credit / Negative Dues — Click to open Add Money'
+                  }
                   className="text-right px-2 py-0.5 rounded-lg hover:bg-slate-50 transition-colors"
                 >
                   <div className="text-[10px] italic font-semibold text-slate-500 leading-tight">
@@ -484,10 +502,10 @@ export default function DashboardLayout({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
                   >
                     <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-800 text-[10px] font-bold text-white uppercase">
-                      {(user?.name || 'A').slice(0, 1)}
+                      {(user?.name || (isAdmin ? 'A' : 'P')).slice(0, 1)}
                     </span>
                     <span className="max-w-[160px] truncate">
-                      {user?.company_name || user?.name || 'Admin'}
+                      {user?.company_name || user?.name || (isAdmin ? 'Admin' : 'Partner')}
                     </span>
                     <span className="text-[10px] text-slate-500">▾</span>
                   </button>
@@ -496,10 +514,10 @@ export default function DashboardLayout({
                     <div className="absolute right-0 top-full mt-1.5 w-56 rounded-xl bg-white py-1.5 shadow-xl border border-slate-200 text-slate-800 z-50">
                       <div className="px-4 py-2 border-b border-slate-100">
                         <div className="text-xs font-bold text-slate-900 truncate">
-                          {user?.name || 'Admin'}
+                          {user?.name || (isAdmin ? 'Admin' : 'Partner')}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
-                          {user?.email || 'Administrator'}
+                          {user?.email || (isAdmin ? 'Administrator' : 'Partner Account')}
                         </div>
                       </div>
                       <button

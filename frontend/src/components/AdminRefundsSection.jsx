@@ -117,7 +117,7 @@ export default function AdminRefundsSection({ onDataUpdated, onBanner }) {
       {filterPill === 'REDEBITED' && negativeCount > 0 && (
         <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900">
           <div className="font-bold">
-            NEGATIVE BALANCE ALERT: {negativeCount} retailer(s) currently have negative dues from
+            NEGATIVE BALANCE ALERT: {negativeCount} partner(s) currently have negative dues from
             late-success re-debits.
           </div>
           <div className="mt-1 text-xs text-rose-800 flex flex-wrap gap-3">

@@ -182,7 +182,7 @@ export default function AdminProfitBreakdownSection({ mode = 'vendor', onBanner 
                       Vendor Margin
                     </th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">
-                      Retailer Comm
+                      Partner Comm
                     </th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">
                       Net Profit
@@ -242,7 +242,7 @@ export default function AdminProfitBreakdownSection({ mode = 'vendor', onBanner 
                     {mode === 'recharge-comm' ? 'Comm Received (Vendor)' : 'Vendor Margin'}
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
-                    {mode === 'recharge-comm' ? 'Comm Paid (Retailer)' : 'Retailer Comm'}
+                    {mode === 'recharge-comm' ? 'Comm Paid (Partner)' : 'Partner Comm'}
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">Net Profit</th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">

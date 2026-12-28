@@ -11,6 +11,8 @@ import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/forma
 
 export default function RetailerTransactionsHubSection({
   subTab = 'pending',
+  hideHubTabs = false,
+  hideRechargeForm = false,
   onSubTabChange,
   transactions = [],
   complaints = [],
@@ -169,6 +171,7 @@ export default function RetailerTransactionsHubSection({
 
   return (
     <div className="space-y-4">
+      {!hideRechargeForm && (
       <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm">
         <h2 className="text-sm font-bold text-slate-900 mb-4">New Mobile Recharge</h2>
         <form onSubmit={handleRecharge} className="grid grid-cols-1 sm:grid-cols-5 gap-4 items-end">
@@ -318,65 +321,41 @@ export default function RetailerTransactionsHubSection({
             ) : null)}
         </div>
       </div>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-xl bg-white p-1 border border-slate-200 shadow-sm gap-1">
-          <button
-            type="button"
-            onClick={() => onSubTabChange?.('txn-pending')}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 ${
-              subTab === 'pending'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Processing / Pending Recharges</span>
-            {pendingTransactions.length > 0 && (
-              <span className="rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950">
-                {pendingTransactions.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange?.('txn-search')}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold ${
-              subTab === 'search'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Search Number
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange?.('report-recharges')}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold ${
-              subTab === 'report'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Recharge Report
-          </button>
-          <button
-            type="button"
-            onClick={() => onSubTabChange?.('complaints')}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 ${
-              subTab === 'disputes'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Disputes / Complaints</span>
-            {pendingComplaintsCount > 0 && (
-              <span className="rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950">
-                {pendingComplaintsCount}
-              </span>
-            )}
-          </button>
+      {!hideHubTabs && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap rounded-xl bg-white p-1 border border-slate-200 shadow-sm gap-1">
+            <button
+              type="button"
+              onClick={() => onSubTabChange?.('report-recharges')}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold ${
+                subTab === 'report'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Recharge Report
+            </button>
+            <button
+              type="button"
+              onClick={() => onSubTabChange?.('complaints')}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 ${
+                subTab === 'disputes'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Disputes / Complaints</span>
+              {pendingComplaintsCount > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 py-0.2 text-[10px] font-bold text-slate-950">
+                  {pendingComplaintsCount}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {subTab === 'pending' && (
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">

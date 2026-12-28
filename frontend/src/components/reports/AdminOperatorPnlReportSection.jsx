@@ -111,7 +111,7 @@ export default function AdminOperatorPnlReportSection({ onBanner }) {
         </div>
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
           <div className="text-[11px] font-bold uppercase text-amber-700">
-            Total Retailer Commission
+            Total Partner Commission
           </div>
           <div className="mt-1 text-xl font-bold text-amber-700">
             {formatINR(summary.total_retailer_commission)}
@@ -218,7 +218,7 @@ export default function AdminOperatorPnlReportSection({ onBanner }) {
                     Vendor Margin Earned (₹)
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
-                    Retailer Comm Paid (₹)
+                    Partner Comm Paid (₹)
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
                     Net Profit (₹)

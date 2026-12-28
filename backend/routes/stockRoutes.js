@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const {
   ensureOperatorStocksSetup,
   serializeStockRow,
@@ -82,7 +82,7 @@ function parseStockPayload(body = {}, existing = null) {
 
 // ---------- Retailer Read-Only Endpoints ----------
 
-router.get('/retailer/stocks', verifyToken, async (req, res) => {
+router.get('/retailer/stocks', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const result = await getFilteredStocks(
       {
@@ -100,7 +100,7 @@ router.get('/retailer/stocks', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/retailer/stocks/match', verifyToken, async (req, res) => {
+router.get('/retailer/stocks/match', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const operator = req.query.operator;
     const circle = req.query.circle || null;

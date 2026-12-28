@@ -24,7 +24,14 @@ export default function RegisterPage() {
     setSubmitting(true);
     try {
       const createdUser = await register(name, email, password);
-      navigate(createdUser.role === 'ADMIN' ? '/admin' : '/retailer', { replace: true });
+      navigate(
+        createdUser.role === 'ADMIN'
+          ? '/admin'
+          : createdUser.kyc_status === 'approved'
+            ? '/retailer'
+            : '/retailer/kyc',
+        { replace: true }
+      );
     } catch (err) {
       setError(getApiErrorMessage(err, 'Registration failed'));
     } finally {
@@ -40,7 +47,7 @@ export default function RegisterPage() {
           <span className="inline-block rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
             Recharge Station
           </span>
-          <h1 className="mt-3 text-2xl font-bold text-slate-900">Create Retailer Account</h1>
+          <h1 className="mt-3 text-2xl font-bold text-slate-900">Create Partner Account</h1>
           <p className="mt-1 text-sm text-slate-500">
             Get an instant API key and access your recharge dashboard.
           </p>
@@ -72,7 +79,7 @@ export default function RegisterPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="retailer@example.com"
+              placeholder="partner@example.com"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
             />
           </div>

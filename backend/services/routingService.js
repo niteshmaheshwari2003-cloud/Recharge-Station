@@ -1,6 +1,39 @@
 const pool = require('../config/db');
 
 const DEFAULT_OPERATORS = ['JIO', 'AIRTEL', 'VI', 'BSNL'];
+let routingRulesEnsurePromise = null;
+
+async function ensureRoutingRulesTable() {
+  if (routingRulesEnsurePromise) {
+    return routingRulesEnsurePromise;
+  }
+
+  routingRulesEnsurePromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS routing_rules (
+          id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+          status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+          operator_id VARCHAR(64) NOT NULL,
+          circle VARCHAR(64) NOT NULL DEFAULT 'All',
+          vendor_id BIGINT UNSIGNED NOT NULL,
+          min_amount DECIMAL(12, 2) NOT NULL DEFAULT 1.00,
+          max_amount DECIMAL(12, 2) NOT NULL DEFAULT 100000.00,
+          priority INT NOT NULL DEFAULT 0,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          INDEX idx_routing_lookup (status, operator_id, circle, priority),
+          INDEX idx_routing_vendor (vendor_id),
+          CONSTRAINT fk_routing_rules_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    } catch (err) {
+      routingRulesEnsurePromise = null;
+      throw err;
+    }
+  })();
+
+  return routingRulesEnsurePromise;
+}
 
 /**
  * Seed default vendor_operator_margins rows when a new vendor is created.
@@ -371,6 +404,61 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     };
   }
 
+  const blockedIds = blockOutcome.blockedVendorIds;
+
+  await ensureRoutingRulesTable();
+  const numericAmount = Number(amount);
+  const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
+  if (op && hasValidAmount) {
+    const [ruleRows] = await pool.execute(
+      `SELECT rr.*, v.name, v.api_url, v.status_check_url, v.api_key, v.priority AS vendor_priority,
+              COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
+       FROM routing_rules rr
+       JOIN vendors v ON v.id = rr.vendor_id
+       LEFT JOIN vendor_operator_margins vom
+         ON vom.vendor_id = v.id AND vom.operator_code = ?
+       WHERE rr.status = 'active'
+         AND UPPER(rr.operator_id) = ?
+         AND (LOWER(rr.circle) = 'all' OR LOWER(rr.circle) = LOWER(?))
+         AND ? >= rr.min_amount
+         AND ? <= rr.max_amount
+         AND v.is_active = 1
+         AND COALESCE(vom.is_enabled, 1) = 1
+       ORDER BY rr.priority ASC,
+                CASE WHEN LOWER(rr.circle) = LOWER(?) AND LOWER(rr.circle) <> 'all' THEN 0 ELSE 1 END,
+                rr.id ASC`,
+      [op, op, cir, numericAmount, numericAmount, cir]
+    );
+
+    const ruleCandidates = [];
+    const seenRuleVendorIds = new Set();
+    for (const row of ruleRows) {
+      const vid = Number(row.vendor_id);
+      if (blockedIds.has(vid) || seenRuleVendorIds.has(vid)) continue;
+      seenRuleVendorIds.add(vid);
+      ruleCandidates.push({
+        id: row.vendor_id,
+        name: row.name,
+        api_url: row.api_url,
+        status_check_url: row.status_check_url,
+        api_key: row.api_key,
+        priority: Number(row.priority),
+        vendor_margin_percent: row.vendor_margin_percent,
+      });
+    }
+
+    if (ruleCandidates.length > 0) {
+      return {
+        routingMode: 'AUTO',
+        forcedCallbackPending: false,
+        blocked: false,
+        reason: null,
+        source: 'routing_rules',
+        candidates: ruleCandidates,
+      };
+    }
+  }
+
   const [circleRows] = await pool.execute(
     `SELECT *
      FROM operator_circle_switches
@@ -417,7 +505,6 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
   const backupVendorId =
     circleSwitch?.backup_vendor_id || legacySwitch?.backup_vendor_id || null;
 
-  const blockedIds = blockOutcome.blockedVendorIds;
   const candidates = [];
   const seenVendorIds = new Set();
 
@@ -594,6 +681,7 @@ async function completeTransactionAttempt(attemptId, { status, vendorTxnId, opTx
 
 module.exports = {
   DEFAULT_OPERATORS,
+  ensureRoutingRulesTable,
   seedVendorOperatorMargins,
   selectVendorForRecharge,
   selectBackupVendorForFailover,

@@ -1,10 +1,10 @@
 const express = require('express');
-const { verifyToken } = require('../middleware/auth');
+const { verifyToken, requireKycApproved } = require('../middleware/auth');
 const { fetchBrowsePlans, fetchRofferPlans } = require('../services/planService');
 
 const router = express.Router();
 
-router.get('/plans/browse', verifyToken, async (req, res) => {
+router.get('/plans/browse', verifyToken, requireKycApproved, async (req, res) => {
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : '';
   const circle = typeof req.query.circle === 'string' ? req.query.circle.trim() : 'ALL';
 
@@ -27,7 +27,7 @@ router.get('/plans/browse', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/plans/roffer', verifyToken, async (req, res) => {
+router.get('/plans/roffer', verifyToken, requireKycApproved, async (req, res) => {
   const mobile = typeof req.query.mobile === 'string' ? req.query.mobile.trim() : '';
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : '';
 

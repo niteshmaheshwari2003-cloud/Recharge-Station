@@ -244,13 +244,13 @@ export default function AdminMasterTransactionsReportSection({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Retailer</label>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
             <select
               value={draft.user_id}
               onChange={(e) => setDraft((d) => ({ ...d, user_id: e.target.value }))}
               className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
             >
-              <option value="ALL">All Retailers</option>
+              <option value="ALL">All Partners</option>
               {users.map((u) => (
                 <option key={u.id} value={String(u.id)}>
                   {u.name}
@@ -389,7 +389,7 @@ export default function AdminMasterTransactionsReportSection({
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Txn ID</th>
-                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Partner</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Vendor</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Mobile</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Operator</th>

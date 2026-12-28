@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
+const { ensureKycSchema } = require('../services/kycService');
 
 function getJwtSecret() {
   const secret = process.env.JWT_SECRET;
@@ -30,8 +31,9 @@ async function verifyToken(req, res, next) {
         message: '2FA verification required before accessing this resource',
       });
     }
+    await ensureKycSchema();
     const [rows] = await pool.execute(
-      'SELECT id, name, email, role, is_active, token_version FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version FROM users WHERE id = ? LIMIT 1',
       [decoded.id]
     );
 
@@ -82,8 +84,31 @@ function requireAdmin(req, res, next) {
   return next();
 }
 
+function requireKycApproved(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({
+      status: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    });
+  }
+  if (req.user.role === 'ADMIN') {
+    return next();
+  }
+  const kycStatus = String(req.user.kyc_status || 'pending').toLowerCase();
+  if (kycStatus !== 'approved') {
+    return res.status(403).json({
+      status: 'KYC_REQUIRED',
+      kyc_status: kycStatus,
+      kyc_rejection_reason: req.user.kyc_rejection_reason || null,
+      message: 'KYC verification is required before accessing Partner dashboard features.',
+    });
+  }
+  return next();
+}
+
 module.exports = {
   getJwtSecret,
   verifyToken,
   requireAdmin,
+  requireKycApproved,
 };

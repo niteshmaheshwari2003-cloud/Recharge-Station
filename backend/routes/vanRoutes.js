@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
 
 const router = express.Router();
@@ -284,7 +284,7 @@ async function processVanCredit(input, rawPayload = null) {
   }
 }
 
-router.get('/retailer/virtual-account', verifyToken, async (req, res) => {
+router.get('/retailer/virtual-account', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [userRows] = await pool.execute(
       'SELECT id, name, email, role FROM users WHERE id = ? LIMIT 1',

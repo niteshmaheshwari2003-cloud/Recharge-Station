@@ -83,7 +83,7 @@ export default function AdminUserTxnReportSection({ users = [], onBanner }) {
         className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
       >
         <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">Retailer</label>
+          <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
           <select
             value={userId}
             onChange={(e) => setUserId(e.target.value)}

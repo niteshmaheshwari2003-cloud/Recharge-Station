@@ -211,7 +211,7 @@ export default function AdminCompanyBanksSection({ banks = [], loading = false, 
           <div>
             <h2 className="text-sm font-bold text-slate-900">Company Bank Details &amp; UPI QR</h2>
             <p className="text-xs text-slate-500">
-              Active bank accounts (ON) appear immediately on the Retailer Add Money &amp; Fund Request page.
+              Active bank accounts (ON) appear immediately on the Partner Add Money &amp; Fund Request page.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -540,7 +540,7 @@ export default function AdminCompanyBanksSection({ banks = [], loading = false, 
                   onChange={(e) => setForm((f) => ({ ...f, is_active: e.target.checked }))}
                   className="rounded border-slate-300 text-blue-600"
                 />
-                Active ON (visible to retailers)
+                Active ON (visible to partners)
               </label>
 
               <div className="flex justify-end gap-2 pt-2">

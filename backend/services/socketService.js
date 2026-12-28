@@ -14,12 +14,22 @@ function isOriginAllowed(origin) {
   const clean = String(origin).trim();
 
   const staticAllowed = new Set([
+    'http://35.154.65.132',
+    'https://35.154.65.132',
+    'http://35.154.65.132:5173',
+    'http://35.154.65.132:4173',
+    'http://localhost',
     'http://localhost:5173',
-    'http://127.0.0.1:5173',
     'http://localhost:4173',
+    'http://127.0.0.1',
+    'http://127.0.0.1:5173',
     'http://127.0.0.1:4173',
   ]);
   if (staticAllowed.has(clean)) return true;
+
+  if (/^https?:\/\/(35\.154\.65\.132|localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) {
+    return true;
+  }
 
   const envOrigins = [
     process.env.FRONTEND_URL,
@@ -258,6 +268,7 @@ async function emitRechargeUpdated(data = {}) {
 
 module.exports = {
   attachSocketServer,
+  isOriginAllowed,
   emitToRoom,
   emitAdminNavCounts,
   emitRechargeUpdated,

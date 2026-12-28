@@ -39,7 +39,7 @@ export default function InvoicesTable({ invoices, showUser = false, loading = fa
             <tr>
               <th className="px-4 py-3 text-left font-semibold text-slate-600">Invoice No</th>
               {showUser && (
-                <th className="px-4 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                <th className="px-4 py-3 text-left font-semibold text-slate-600">Partner</th>
               )}
               <th className="px-4 py-3 text-left font-semibold text-slate-600">Month</th>
               <th className="px-4 py-3 text-right font-semibold text-slate-600">Subtotal</th>

@@ -78,7 +78,7 @@ export default function AdminApiUsersSection({ onBanner }) {
         <div>
           <h2 className="text-sm font-bold text-slate-900">B2B API Users &amp; Credentials</h2>
           <p className="text-xs text-slate-500">
-            Enable or disable external Developer API access per retailer, inspect whitelisted IPs,
+            Enable or disable external Developer API access per partner, inspect whitelisted IPs,
             or reset compromised API keys.
           </p>
         </div>
@@ -89,7 +89,7 @@ export default function AdminApiUsersSection({ onBanner }) {
         {loading ? (
           <div className="py-10 text-center text-sm text-slate-500">Loading API users...</div>
         ) : apiUsers.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-500">No retailers found.</div>
+          <div className="py-10 text-center text-sm text-slate-500">No partners found.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200 text-sm">

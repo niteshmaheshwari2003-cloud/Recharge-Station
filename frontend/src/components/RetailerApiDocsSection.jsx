@@ -178,7 +178,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
       code: 'INSUFFICIENT_BALANCE',
       http: '402',
       status: 'FAILED',
-      desc: 'Retailer wallet balance is insufficient for the requested recharge amount.',
+      desc: 'Partner wallet balance is insufficient for the requested recharge amount.',
       action: 'Top up wallet via VAN (IMPS/NEFT/RTGS) or submit a Fund Request.',
     },
     {
@@ -213,7 +213,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
       code: 'ACCOUNT_PAUSED',
       http: '403',
       status: 'FAILED',
-      desc: 'Retailer account or recharge access is temporarily paused by Admin.',
+      desc: 'Partner account or recharge access is temporarily paused by Admin.',
       action: 'Contact Recharge Station Admin / Support.',
     },
     {

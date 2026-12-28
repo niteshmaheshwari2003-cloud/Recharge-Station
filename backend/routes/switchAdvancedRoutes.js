@@ -1,5 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
+const { ensureRoutingRulesTable } = require('../services/routingService');
 
 const router = express.Router();
 
@@ -786,6 +787,303 @@ router.delete('/switches/backup-routes/:id', async (req, res) => {
     return res.status(200).json({ status: 'OK', deleted: true });
   } catch (err) {
     console.error('Delete backup route error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+// 6. Common Route Setting (routing_rules)
+function formatRoutingRuleRow(row) {
+  return {
+    id: row.id,
+    status: row.status,
+    is_active: row.status === 'active',
+    operator_id: row.operator_id,
+    circle: row.circle,
+    vendor_id: Number(row.vendor_id),
+    vendor_name: row.vendor_name || null,
+    vendor_is_active: row.vendor_is_active !== undefined ? Boolean(row.vendor_is_active) : true,
+    min_amount: Number(row.min_amount),
+    max_amount: Number(row.max_amount),
+    priority: Number(row.priority),
+    created_at: row.created_at,
+  };
+}
+
+function normalizeRuleStatus(input, fallback = 'active') {
+  if (input === undefined || input === null || input === '') return fallback;
+  if (typeof input === 'boolean') return input ? 'active' : 'inactive';
+  const normalized = String(input).trim().toLowerCase();
+  if (normalized === 'active' || normalized === 'on' || normalized === '1' || normalized === 'true') {
+    return 'active';
+  }
+  if (
+    normalized === 'inactive' ||
+    normalized === 'off' ||
+    normalized === '0' ||
+    normalized === 'false'
+  ) {
+    return 'inactive';
+  }
+  return null;
+}
+
+router.get('/routing-rules', async (req, res) => {
+  try {
+    await ensureRoutingRulesTable();
+
+    const conditions = [];
+    const params = [];
+
+    const opFilter =
+      typeof req.query.operator_id === 'string' ? req.query.operator_id.trim().toUpperCase() : '';
+    if (opFilter && opFilter !== 'ALL') {
+      conditions.push('UPPER(rr.operator_id) = ?');
+      params.push(opFilter);
+    }
+
+    const circleFilter =
+      typeof req.query.circle === 'string' ? req.query.circle.trim() : '';
+    if (circleFilter && circleFilter.toLowerCase() !== 'all_filter') {
+      conditions.push('LOWER(rr.circle) = LOWER(?)');
+      params.push(circleFilter);
+    }
+
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
+    if (statusFilter === 'active' || statusFilter === 'inactive') {
+      conditions.push('rr.status = ?');
+      params.push(statusFilter);
+    }
+
+    const vendorFilter = Number(req.query.vendor_id);
+    if (Number.isInteger(vendorFilter) && vendorFilter > 0) {
+      conditions.push('rr.vendor_id = ?');
+      params.push(vendorFilter);
+    }
+
+    const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT rr.*, v.name AS vendor_name, v.is_active AS vendor_is_active
+       FROM routing_rules rr
+       LEFT JOIN vendors v ON v.id = rr.vendor_id
+       ${whereSql}
+       ORDER BY rr.operator_id ASC, rr.priority ASC, rr.id ASC`,
+      params
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      rules: rows.map(formatRoutingRuleRow),
+    });
+  } catch (err) {
+    console.error('List routing rules error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/routing-rules', async (req, res) => {
+  try {
+    await ensureRoutingRulesTable();
+
+    const operatorId = String(req.body?.operator_id || req.body?.operator || '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 64);
+    const circleRaw = String(req.body?.circle ?? 'All').trim();
+    const circle = (circleRaw && circleRaw.toLowerCase() !== 'all' ? circleRaw : 'All').slice(0, 64);
+    const vendorId = Number(req.body?.vendor_id);
+    const minAmount = Math.round(Number(req.body?.min_amount ?? 1) * 100) / 100;
+    const maxAmount = Math.round(Number(req.body?.max_amount ?? 100000) * 100) / 100;
+    const priority = parseInt(req.body?.priority ?? 0, 10);
+    const status = normalizeRuleStatus(req.body?.status, 'active');
+
+    if (!operatorId) {
+      return res.status(400).json({ status: 'ERROR', message: 'Operator is required' });
+    }
+    if (!Number.isInteger(vendorId) || vendorId <= 0) {
+      return res.status(400).json({ status: 'ERROR', message: 'Valid Vendor is required' });
+    }
+    if (!Number.isFinite(minAmount) || minAmount < 0 || !Number.isFinite(maxAmount) || maxAmount < minAmount) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: 'Valid min_amount (>= 0) and max_amount (>= min_amount) are required',
+      });
+    }
+    if (!Number.isInteger(priority)) {
+      return res.status(400).json({ status: 'ERROR', message: 'Priority must be an integer' });
+    }
+    if (!status) {
+      return res.status(400).json({ status: 'ERROR', message: 'Status must be active or inactive' });
+    }
+
+    const [vendorRows] = await pool.execute('SELECT id FROM vendors WHERE id = ? LIMIT 1', [vendorId]);
+    if (vendorRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Selected vendor not found' });
+    }
+
+    const [insertRes] = await pool.execute(
+      `INSERT INTO routing_rules
+         (status, operator_id, circle, vendor_id, min_amount, max_amount, priority)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [status, operatorId, circle, vendorId, minAmount, maxAmount, priority]
+    );
+
+    const [rows] = await pool.execute(
+      `SELECT rr.*, v.name AS vendor_name, v.is_active AS vendor_is_active
+       FROM routing_rules rr
+       LEFT JOIN vendors v ON v.id = rr.vendor_id
+       WHERE rr.id = ? LIMIT 1`,
+      [insertRes.insertId]
+    );
+
+    return res.status(201).json({
+      status: 'OK',
+      rule: formatRoutingRuleRow(rows[0]),
+    });
+  } catch (err) {
+    console.error('Create routing rule error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/routing-rules/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid routing rule ID is required' });
+  }
+
+  try {
+    await ensureRoutingRulesTable();
+    const [existing] = await pool.execute('SELECT * FROM routing_rules WHERE id = ? LIMIT 1', [id]);
+    if (existing.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Routing rule not found' });
+    }
+    const cur = existing[0];
+
+    const operatorId =
+      req.body?.operator_id !== undefined || req.body?.operator !== undefined
+        ? String(req.body.operator_id ?? req.body.operator).trim().toUpperCase().slice(0, 64)
+        : cur.operator_id;
+    const rawCircle =
+      req.body?.circle !== undefined ? String(req.body.circle || 'All').trim() : cur.circle;
+    const circle = (rawCircle.toLowerCase() === 'all' ? 'All' : rawCircle).slice(0, 64) || 'All';
+    const vendorId =
+      req.body?.vendor_id !== undefined ? Number(req.body.vendor_id) : Number(cur.vendor_id);
+    const minAmount =
+      req.body?.min_amount !== undefined
+        ? Math.round(Number(req.body.min_amount) * 100) / 100
+        : Number(cur.min_amount);
+    const maxAmount =
+      req.body?.max_amount !== undefined
+        ? Math.round(Number(req.body.max_amount) * 100) / 100
+        : Number(cur.max_amount);
+    const priority =
+      req.body?.priority !== undefined ? parseInt(req.body.priority, 10) : Number(cur.priority);
+    const status =
+      req.body?.status !== undefined ? normalizeRuleStatus(req.body.status, null) : cur.status;
+
+    if (!operatorId) {
+      return res.status(400).json({ status: 'ERROR', message: 'Operator is required' });
+    }
+    if (!Number.isInteger(vendorId) || vendorId <= 0) {
+      return res.status(400).json({ status: 'ERROR', message: 'Valid Vendor is required' });
+    }
+    if (!Number.isFinite(minAmount) || minAmount < 0 || !Number.isFinite(maxAmount) || maxAmount < minAmount) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: 'Valid min_amount (>= 0) and max_amount (>= min_amount) are required',
+      });
+    }
+    if (!Number.isInteger(priority)) {
+      return res.status(400).json({ status: 'ERROR', message: 'Priority must be an integer' });
+    }
+    if (!status) {
+      return res.status(400).json({ status: 'ERROR', message: 'Status must be active or inactive' });
+    }
+
+    const [vendorRows] = await pool.execute('SELECT id FROM vendors WHERE id = ? LIMIT 1', [vendorId]);
+    if (vendorRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Selected vendor not found' });
+    }
+
+    await pool.execute(
+      `UPDATE routing_rules
+       SET status = ?, operator_id = ?, circle = ?, vendor_id = ?, min_amount = ?, max_amount = ?, priority = ?
+       WHERE id = ?`,
+      [status, operatorId, circle, vendorId, minAmount, maxAmount, priority, id]
+    );
+
+    const [rows] = await pool.execute(
+      `SELECT rr.*, v.name AS vendor_name, v.is_active AS vendor_is_active
+       FROM routing_rules rr
+       LEFT JOIN vendors v ON v.id = rr.vendor_id
+       WHERE rr.id = ? LIMIT 1`,
+      [id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      rule: formatRoutingRuleRow(rows[0]),
+    });
+  } catch (err) {
+    console.error('Update routing rule error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.patch('/routing-rules/:id/toggle', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid routing rule ID is required' });
+  }
+
+  try {
+    await ensureRoutingRulesTable();
+    const [existing] = await pool.execute('SELECT id, status FROM routing_rules WHERE id = ? LIMIT 1', [id]);
+    if (existing.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Routing rule not found' });
+    }
+
+    const currentStatus = existing[0].status;
+    const requested =
+      req.body?.status !== undefined ? normalizeRuleStatus(req.body.status, null) : null;
+    const nextStatus = requested || (currentStatus === 'active' ? 'inactive' : 'active');
+
+    await pool.execute('UPDATE routing_rules SET status = ? WHERE id = ?', [nextStatus, id]);
+
+    const [rows] = await pool.execute(
+      `SELECT rr.*, v.name AS vendor_name, v.is_active AS vendor_is_active
+       FROM routing_rules rr
+       LEFT JOIN vendors v ON v.id = rr.vendor_id
+       WHERE rr.id = ? LIMIT 1`,
+      [id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      rule: formatRoutingRuleRow(rows[0]),
+    });
+  } catch (err) {
+    console.error('Toggle routing rule error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.delete('/routing-rules/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid routing rule ID is required' });
+  }
+
+  try {
+    await ensureRoutingRulesTable();
+    const [result] = await pool.execute('DELETE FROM routing_rules WHERE id = ?', [id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Routing rule not found' });
+    }
+    return res.status(200).json({ status: 'OK', deleted: true });
+  } catch (err) {
+    console.error('Delete routing rule error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

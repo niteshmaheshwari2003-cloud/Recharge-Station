@@ -286,7 +286,7 @@ export default function AdminAiAuditSection({
                   <tr>
                     <th className="px-3 py-3 text-left font-semibold text-slate-600">Severity</th>
                     <th className="px-3 py-3 text-left font-semibold text-slate-600">Alert Type</th>
-                    <th className="px-3 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                    <th className="px-3 py-3 text-left font-semibold text-slate-600">Partner</th>
                     <th className="px-3 py-3 text-left font-semibold text-slate-600">Txn / UTR ID</th>
                     <th className="px-3 py-3 text-right font-semibold text-slate-600">Amount (₹)</th>
                     <th className="px-3 py-3 text-left font-semibold text-slate-600">Reason</th>

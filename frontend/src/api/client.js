@@ -1,6 +1,12 @@
 import axios from 'axios';
 
-export const API_BASE_URL = 'http://127.0.0.1:5000/api/v1';
+const rawApiOrigin = String(import.meta.env.VITE_API_URL || 'http://35.154.65.132:5000')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api(\/v1)?$/i, '');
+
+export const API_ORIGIN = rawApiOrigin || 'http://35.154.65.132:5000';
+export const API_BASE_URL = `${API_ORIGIN}/api/v1`;
 
 const client = axios.create({
   baseURL: API_BASE_URL,
@@ -13,6 +19,13 @@ client.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+    if (typeof config.headers.delete === 'function') {
+      config.headers.delete('Content-Type');
+    } else {
+      delete config.headers['Content-Type'];
+    }
   }
   return config;
 });

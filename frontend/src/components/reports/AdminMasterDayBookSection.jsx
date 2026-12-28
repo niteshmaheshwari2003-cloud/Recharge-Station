@@ -143,7 +143,7 @@ export default function AdminMasterDayBookSection({ onBanner }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
           <div className="text-[11px] font-bold uppercase text-slate-500">
-            Opening Total Retailer Float
+            Opening Total Partner Float
           </div>
           <div className="mt-1 text-xl font-bold text-slate-900">
             {formatINR(summary.opening_total_retailer_float)}
@@ -173,7 +173,7 @@ export default function AdminMasterDayBookSection({ onBanner }) {
         </div>
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
           <div className="text-[11px] font-bold uppercase text-amber-800">
-            Retailer Comm Paid
+            Partner Comm Paid
           </div>
           <div className="mt-1 text-xl font-bold text-amber-800">
             {formatINR(summary.total_retailer_commission_paid)}
@@ -201,7 +201,7 @@ export default function AdminMasterDayBookSection({ onBanner }) {
         </div>
         <div className="rounded-xl bg-white p-4 border border-slate-200 shadow-sm">
           <div className="text-[11px] font-bold uppercase text-slate-700">
-            Closing Total Retailer Float
+            Closing Total Partner Float
           </div>
           <div className="mt-1 text-xl font-bold text-slate-900">
             {formatINR(summary.closing_total_retailer_float)}
@@ -232,7 +232,7 @@ export default function AdminMasterDayBookSection({ onBanner }) {
                   </th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">Refunds</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">
-                    Retailer Comm
+                    Partner Comm
                   </th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">Vendor Comm</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">Net Profit</th>

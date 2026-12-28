@@ -8,6 +8,7 @@ const { getJwtSecret, verifyToken } = require('../middleware/auth');
 const { verifyAndConsumeCode } = require('../services/twoFactorService');
 const { sendOtpEmail } = require('../services/emailService');
 const { recordAuthActivity } = require('../utils/geoLookup');
+const { ensureKycSchema } = require('../services/kycService');
 
 const router = express.Router();
 
@@ -18,6 +19,8 @@ function sanitizeUser(user) {
     email: user.email,
     role: user.role,
     is_active: Boolean(user.is_active),
+    kyc_status: user.kyc_status || 'pending',
+    kyc_rejection_reason: user.kyc_rejection_reason || null,
     token_version: Number(user.token_version || 1),
     two_factor_enabled: Boolean(user.two_factor_enabled),
     email_otp_enabled: Boolean(user.email_otp_enabled),
@@ -40,8 +43,9 @@ async function resolveTemp2faUser(tempToken) {
   }
 
   const [rows] = await pool.execute(
-    `SELECT id, name, email, role, is_active, token_version, two_factor_enabled, two_factor_secret,
-            two_factor_backup_codes, email_otp_enabled, wallet_balance, api_key, created_at
+    `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
+            two_factor_enabled, two_factor_secret, two_factor_backup_codes,
+            email_otp_enabled, wallet_balance, api_key, created_at
      FROM users
      WHERE id = ?
      LIMIT 1`,
@@ -83,6 +87,7 @@ router.post('/register', async (req, res) => {
   }
 
   try {
+    await ensureKycSchema();
     const [existing] = await pool.execute(
       'SELECT id FROM users WHERE email = ? LIMIT 1',
       [email]
@@ -104,8 +109,8 @@ router.post('/register', async (req, res) => {
     );
 
     const [rows] = await pool.execute(
-      `SELECT id, name, email, role, is_active, token_version, two_factor_enabled, email_otp_enabled,
-              wallet_balance, api_key, created_at
+      `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
+              two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
        FROM users WHERE id = ?`,
       [insertResult.insertId]
     );
@@ -144,9 +149,10 @@ router.post('/login', async (req, res) => {
   }
 
   try {
+    await ensureKycSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, password_hash, role, is_active, token_version,
-              two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
+      `SELECT id, name, email, password_hash, role, is_active, kyc_status, kyc_rejection_reason,
+              token_version, two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
        FROM users
        WHERE email = ?
        LIMIT 1`,
@@ -601,9 +607,10 @@ router.get('/security-logs', verifyToken, async (req, res) => {
 
 router.get('/me', verifyToken, async (req, res) => {
   try {
+    await ensureKycSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, role, is_active, token_version, two_factor_enabled, email_otp_enabled,
-              wallet_balance, api_key, created_at
+      `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
+              two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
        FROM users WHERE id = ? LIMIT 1`,
       [req.user.id]
     );

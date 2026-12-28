@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -442,7 +442,7 @@ router.get('/admin/bank-ledger', verifyToken, requireAdmin, async (req, res) => 
   }
 });
 
-router.get('/retailer/banks', verifyToken, async (req, res) => {
+router.get('/retailer/banks', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT * FROM company_banks WHERE is_active = 1 ORDER BY id ASC`

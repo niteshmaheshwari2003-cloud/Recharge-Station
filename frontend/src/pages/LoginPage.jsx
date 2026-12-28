@@ -48,7 +48,14 @@ export default function LoginPage() {
         setActiveMethod(methods.totp ? 'totp' : 'email');
         setOtp('');
       } else {
-        navigate(result.user.role === 'ADMIN' ? '/admin' : '/retailer', { replace: true });
+        navigate(
+          result.user.role === 'ADMIN'
+            ? '/admin'
+            : result.user.kyc_status === 'approved'
+              ? '/retailer'
+              : '/retailer/kyc',
+          { replace: true }
+        );
       }
     } catch (err) {
       setError(getApiErrorMessage(err, 'Invalid credentials'));
@@ -78,7 +85,14 @@ export default function LoginPage() {
     try {
       const coords = await getOptionalGpsCoordinates(3000);
       const loggedInUser = await verifyTwoFactor(tempToken, otp, activeMethod, coords);
-      navigate(loggedInUser.role === 'ADMIN' ? '/admin' : '/retailer', { replace: true });
+      navigate(
+        loggedInUser.role === 'ADMIN'
+          ? '/admin'
+          : loggedInUser.kyc_status === 'approved'
+            ? '/retailer'
+            : '/retailer/kyc',
+        { replace: true }
+      );
     } catch (err) {
       setError(getApiErrorMessage(err, 'Invalid verification code'));
     } finally {
@@ -158,7 +172,7 @@ export default function LoginPage() {
               ? 'Request a 6-digit OTP on your registered email to set a new password.'
               : tempToken
                 ? 'Complete verification using an enabled 2FA method.'
-                : 'Access your Admin control center or Retailer portal.'}
+                : 'Access your Admin control center or Partner portal.'}
           </p>
         </div>
 
@@ -412,7 +426,7 @@ export default function LoginPage() {
         )}
 
         <p className="mt-6 text-center text-sm text-slate-600">
-          New retailer?{' '}
+          New partner?{' '}
           <Link to="/register" className="font-semibold text-indigo-600 hover:text-indigo-700">
             Create an account
           </Link>

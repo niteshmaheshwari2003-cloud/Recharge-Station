@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const {
   RechargeRequestError,
   executeRechargeRequest,
@@ -305,7 +305,7 @@ router.get('/ext/status', verifyApiKey, async (req, res) => {
 // ==========================================
 // 2. RETAILER / API USER MANAGEMENT (/api/v1/retailer/api-settings)
 // ==========================================
-router.get('/retailer/api-settings', verifyToken, async (req, res) => {
+router.get('/retailer/api-settings', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const cred = await ensureUserApiCredential(req.user.id);
     if (!cred) {
@@ -328,7 +328,7 @@ router.get('/retailer/api-settings', verifyToken, async (req, res) => {
   }
 });
 
-router.post('/retailer/api-settings/regenerate', verifyToken, async (req, res) => {
+router.post('/retailer/api-settings/regenerate', verifyToken, requireKycApproved, async (req, res) => {
   try {
     await ensureUserApiCredential(req.user.id);
     const nextKey = generateSecureApiKey();
@@ -356,7 +356,7 @@ router.post('/retailer/api-settings/regenerate', verifyToken, async (req, res) =
   }
 });
 
-router.put('/retailer/api-settings', verifyToken, async (req, res) => {
+router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req, res) => {
   const whitelistedIps =
     typeof req.body?.whitelisted_ips === 'string'
       ? req.body.whitelisted_ips

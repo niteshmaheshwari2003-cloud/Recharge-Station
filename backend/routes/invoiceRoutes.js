@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const {
   MONTH_PATTERN,
   formatInvoiceRow,
@@ -10,7 +10,7 @@ const {
 
 const router = express.Router();
 
-router.get('/invoices', verifyToken, async (req, res) => {
+router.get('/invoices', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const isAdmin = req.user.role === 'ADMIN';
     const requestedUserId =
@@ -111,7 +111,7 @@ router.post('/admin/invoices/generate', verifyToken, requireAdmin, async (req, r
   }
 });
 
-router.get('/invoices/:id/preview', verifyToken, async (req, res) => {
+router.get('/invoices/:id/preview', verifyToken, requireKycApproved, async (req, res) => {
   const invoiceId = Number(req.params.id);
   if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Valid invoice ID is required' });
@@ -179,7 +179,7 @@ router.get('/invoices/:id/preview', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/invoices/:id/download', verifyToken, async (req, res) => {
+router.get('/invoices/:id/download', verifyToken, requireKycApproved, async (req, res) => {
   const invoiceId = Number(req.params.id);
   if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
     return res.status(400).json({

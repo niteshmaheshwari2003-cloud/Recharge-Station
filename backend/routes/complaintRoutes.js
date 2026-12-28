@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
 const { autoResolvePendingComplaints } = require('../services/settlement');
 const { scheduleVendorComplaintForward } = require('../services/vendorComplaintService');
@@ -221,7 +221,7 @@ function formatComplaint(row) {
   };
 }
 
-router.post('/complaints', verifyToken, async (req, res) => {
+router.post('/complaints', verifyToken, requireKycApproved, async (req, res) => {
   const rawIdentifier =
     typeof req.body?.txn_id === 'string' || typeof req.body?.txn_id === 'number'
       ? String(req.body.txn_id).trim()
@@ -281,7 +281,7 @@ router.post('/complaints', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/complaints/status-by-txn/:txnId', verifyToken, async (req, res) => {
+router.get('/complaints/status-by-txn/:txnId', verifyToken, requireKycApproved, async (req, res) => {
   const rawIdentifier = String(req.params.txnId || '').trim();
   if (!rawIdentifier) {
     return res.status(400).json({ status: 'ERROR', message: 'Transaction identifier is required' });
@@ -329,7 +329,7 @@ router.get('/complaints/status-by-txn/:txnId', verifyToken, async (req, res) => 
   }
 });
 
-router.get('/complaints', verifyToken, async (req, res) => {
+router.get('/complaints', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT c.*, t.id AS rec_id, t.created_at AS rc_date, t.status AS rc_status, t.amount, t.operator, t.op_ref_id

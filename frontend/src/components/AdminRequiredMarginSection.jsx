@@ -74,7 +74,7 @@ export default function AdminRequiredMarginSection({ onBanner }) {
         <div>
           <h2 className="text-sm font-bold text-slate-900">Required Margin Rule (Spread Guard)</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Verify that each Vendor&apos;s upstream margin exceeds the Retailer commission slab by at
+            Verify that each Vendor&apos;s upstream margin exceeds the Partner commission slab by at
             least your minimum required profit margin.
           </p>
         </div>
@@ -95,7 +95,7 @@ export default function AdminRequiredMarginSection({ onBanner }) {
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h3 className="text-sm font-bold text-slate-900">
-            Vendor vs Retailer Margin Rules Matrix
+            Vendor vs Partner Margin Rules Matrix
           </h3>
         </div>
 
@@ -112,7 +112,7 @@ export default function AdminRequiredMarginSection({ onBanner }) {
                     Vendor Margin (%)
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
-                    Retailer Comm (%)
+                    Partner Comm (%)
                   </th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">
                     Net Spread (%)

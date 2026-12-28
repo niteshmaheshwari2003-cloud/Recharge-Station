@@ -157,7 +157,7 @@ export default function ManualActionModal({
 
         {target.reason && (
           <div className="mt-3 rounded-lg bg-slate-50 p-2.5 text-xs text-slate-700 border border-slate-200">
-            <span className="font-semibold">Retailer Reason:</span> {target.reason}
+            <span className="font-semibold">Partner Reason:</span> {target.reason}
           </div>
         )}
 
@@ -254,14 +254,14 @@ export default function ManualActionModal({
           {tab === 'FORCE_FAIL_REFUND' && isSuccessTxn && (
             <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-900">
               Changes status from <strong>SUCCESS</strong> to <strong>FAILED</strong> and
-              atomically refunds <strong>{formatINR(target.amount)}</strong> back to the retailer
+              atomically refunds <strong>{formatINR(target.amount)}</strong> back to the partner
               wallet.
             </div>
           )}
 
           {tab === 'LATE_SUCCESS_REDEBIT' && (
             <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
-              Re-debits {formatINR(target.amount)} from the retailer wallet because this FAILED
+              Re-debits {formatINR(target.amount)} from the partner wallet because this FAILED
               transaction actually succeeded. Balance is allowed to go negative (dues).
             </div>
           )}

@@ -1,15 +1,7 @@
 import { io } from 'socket.io-client';
+import { API_ORIGIN } from './api/client';
 
-function resolveSocketBaseUrl() {
-  const raw = import.meta.env.VITE_API_URL || 'http://127.0.0.1:5000';
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return 'http://127.0.0.1:5000';
-  }
-}
-
-export const SOCKET_URL = resolveSocketBaseUrl();
+export const SOCKET_URL = API_ORIGIN;
 
 let socketInstance = null;
 let connectedToken = null;

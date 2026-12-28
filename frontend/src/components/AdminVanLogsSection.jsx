@@ -132,7 +132,7 @@ export default function AdminVanLogsSection({ onWalletUpdated, onBanner }) {
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Search (UTR / VAN / Retailer)
+              Search (UTR / VAN / Partner)
             </label>
             <input
               type="text"
@@ -158,7 +158,7 @@ export default function AdminVanLogsSection({ onWalletUpdated, onBanner }) {
                 const s = v === null || v === undefined ? '' : String(v);
                 return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
               };
-              const headers = ['Date (IST)', 'Retailer', 'VAN Number', 'Mode', 'Amount', 'UTR', 'Sender', 'Status'];
+              const headers = ['Date (IST)', 'Partner', 'VAN Number', 'Mode', 'Amount', 'UTR', 'Sender', 'Status'];
               const lines = [headers.map(esc).join(',')];
               for (const row of logs) {
                 lines.push(
@@ -223,7 +223,7 @@ export default function AdminVanLogsSection({ onWalletUpdated, onBanner }) {
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Date</th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Partner</th>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">VAN Number</th>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Mode</th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">Amount</th>
@@ -303,7 +303,7 @@ export default function AdminVanLogsSection({ onWalletUpdated, onBanner }) {
               {virtualAccounts.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Quick Pick Existing Retailer VAN
+                    Quick Pick Existing Partner VAN
                   </label>
                   <select
                     value={simForm.van_number}

@@ -4,45 +4,42 @@ import client from '../api/client';
 import { getSocket, mergeTransactionSocketUpdate } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
-import AutoRefreshControl from '../components/AutoRefreshControl';
 import DashboardLayout from '../components/DashboardLayout';
-import TransactionsTable from '../components/TransactionsTable';
 import RetailerFundsSection from '../components/RetailerFundsSection';
 import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import RetailerWhatsAppSection from '../components/RetailerWhatsAppSection';
 import TwoFactorSettingsSection from '../components/TwoFactorSettingsSection';
+import PartnerHomeDashboard from '../components/retailer/PartnerHomeDashboard';
 import RetailerTransactionsHubSection from '../components/retailer/RetailerTransactionsHubSection';
+import RetailerRechargeReportSection from '../components/retailer/RetailerRechargeReportSection';
 import RetailerCommissionReportSection from '../components/retailer/RetailerCommissionReportSection';
 import RetailerWalletLedgerSection from '../components/retailer/RetailerWalletLedgerSection';
 import RetailerDayBookSection from '../components/retailer/RetailerDayBookSection';
 import RetailerInvoicesReceiptsSection from '../components/retailer/RetailerInvoicesReceiptsSection';
 import LiveStockSection from '../components/LiveStockSection';
-import {
-  RetailerQuickPanels,
-  RetailerSummaryCards,
-} from '../components/retailer/RetailerDashboardSummary';
+import PartnerKycPage from '../components/retailer/PartnerKycPage';
+import PartnerSearchTransactionSection from '../components/retailer/PartnerSearchTransactionSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
   recharge: '/retailer',
-  'txn-pending': '/retailer/transactions',
-  'txn-search': '/retailer/transactions/search',
+  'search-transaction': '/partner/search-transaction',
   'report-recharges': '/retailer/reports/recharges',
   complaints: '/retailer/disputes',
   'report-commission': '/retailer/reports/commission',
   'report-ledger': '/retailer/reports/ledger',
   'report-daybook': '/retailer/reports/daybook',
+  funds: '/retailer/funds',
   invoices: '/retailer/reports/invoices',
   'stocks-live': '/retailer/stocks',
   'api-settings': '/retailer/api-settings',
+  alerts: '/retailer/alerts',
+  security: '/retailer/security',
 };
 
-const RETAILER_TAB_BY_PATH = {
-  ...Object.fromEntries(
-    Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
-  ),
-  '/retailer/transactions/pending': 'txn-pending',
-};
+const RETAILER_TAB_BY_PATH = Object.fromEntries(
+  Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
+);
 
 export default function RetailerDashboard() {
   const { user, refreshUser, logout } = useAuth();
@@ -57,13 +54,25 @@ export default function RetailerDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [walletRefreshKey, setWalletRefreshKey] = useState(0);
+  const isKycApproved = !user || user.role !== 'RETAILER' || user.kyc_status === 'approved';
 
   useEffect(() => {
+    if (!isKycApproved) {
+      if (location.pathname !== '/retailer/kyc') {
+        navigate('/retailer/kyc', { replace: true });
+      }
+      return;
+    }
+    if (location.pathname === '/retailer/kyc' || location.pathname === '/retailer/new-recharge') {
+      setActiveTab('recharge');
+      navigate('/retailer', { replace: true });
+      return;
+    }
     const matchedTab = RETAILER_TAB_BY_PATH[location.pathname];
     if (matchedTab) {
       setActiveTab(matchedTab);
     }
-  }, [location.pathname]);
+  }, [isKycApproved, location.pathname, navigate]);
 
   function handleTabChange(nextTab) {
     setActiveTab(nextTab);
@@ -89,6 +98,10 @@ export default function RetailerDashboard() {
 
   const loadSummary = useCallback(
     async (targetRange = summaryRange, silent = false) => {
+      if (!isKycApproved) {
+        setSummaryLoading(false);
+        return;
+      }
       if (!silent) setSummaryLoading(true);
       try {
         const { data } = await client.get('/retailer/dashboard-summary', {
@@ -101,11 +114,16 @@ export default function RetailerDashboard() {
         if (!silent) setSummaryLoading(false);
       }
     },
-    [summaryRange]
+    [summaryRange, isKycApproved]
   );
 
   const loadData = useCallback(
     async (isRefresh = false, bumpWallet = true) => {
+      if (!isKycApproved) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
 
@@ -132,14 +150,17 @@ export default function RetailerDashboard() {
   );
 
   useEffect(() => {
+    if (!isKycApproved) return;
     loadSummary(summaryRange, false);
-  }, [summaryRange, loadSummary]);
+  }, [summaryRange, loadSummary, isKycApproved]);
 
   useEffect(() => {
+    if (!isKycApproved) return;
     loadData(false, false);
-  }, [loadData]);
+  }, [loadData, isKycApproved]);
 
   useEffect(() => {
+    if (!isKycApproved) return;
     if (refreshEvent.tick > 0) {
       if (
         !refreshEvent.manual &&
@@ -150,13 +171,14 @@ export default function RetailerDashboard() {
       }
       loadData(true, refreshEvent.manual);
     }
-  }, [refreshEvent, loadData]);
+  }, [refreshEvent, loadData, isKycApproved]);
 
   useEffect(() => {
+    if (!isKycApproved) return;
     if (activeTab === 'complaints') {
       loadData(true, false);
     }
-  }, [activeTab, loadData]);
+  }, [activeTab, loadData, isKycApproved]);
 
   useEffect(() => {
     const sock = getSocket();
@@ -209,56 +231,52 @@ export default function RetailerDashboard() {
     [transactions]
   );
 
-  const retailerNavGroups = useMemo(
+  const pendingFundRequestsCount = Number(summaryData?.pendingFundRequests || 0);
+
+  const partnerNavGroups = useMemo(
     () => [
-      { id: 'recharge', label: 'Dashboard' },
+      { id: 'recharge', label: 'Home', icon: 'home' },
+      { id: 'search-transaction', label: 'Search Transaction', icon: 'search' },
       {
-        id: 'txn-menu',
-        label: 'Recharge & Transactions',
-        badge: pendingTransactionsCount + pendingComplaintsCount,
-        items: [
-          {
-            id: 'txn-pending',
-            label: 'Processing / Pending Recharges',
-            badge: pendingTransactionsCount,
-          },
-          { id: 'txn-search', label: 'Search Number' },
-          { id: 'report-recharges', label: 'Recharge Report' },
-          {
-            id: 'complaints',
-            label: 'Disputes / Complaints',
-            badge: pendingComplaintsCount,
-          },
-        ],
-      },
-      { id: 'funds', label: 'Add Money / Auto Load' },
-      { id: 'stocks-live', label: 'Live Stock' },
-      {
-        id: 'account',
-        label: 'Account',
+        id: 'reports-menu',
+        label: 'Reports',
+        icon: 'reports',
+        badges: [pendingTransactionsCount, pendingComplaintsCount],
         items: [
           { id: 'report-recharges', label: 'Recharge Report' },
           { id: 'report-commission', label: 'Commission Report' },
           { id: 'report-ledger', label: 'Wallet Ledger' },
-          { id: 'report-daybook', label: 'DayBook / Daily Summary' },
-          { id: 'invoices', label: 'GST Invoices & Receipts' },
-          { id: 'acc-div', divider: true },
-          { id: 'api-settings', label: 'API & Webhook Settings' },
+          {
+            id: 'complaints',
+            label: 'Disputes / Complaints',
+            badge: pendingComplaintsCount,
+            alwaysShowBadge: true,
+          },
         ],
       },
+      { id: 'report-daybook', label: 'DayBook', icon: 'daybook' },
       {
-        id: 'profile',
-        label: 'Profile',
+        id: 'funds',
+        label: 'Bank',
+        icon: 'bank',
+        badge: pendingFundRequestsCount,
+      },
+      { id: 'stocks-live', label: 'Live Stock', icon: 'data' },
+      {
+        id: 'setting-menu',
+        label: 'Setting',
+        icon: 'setting',
         items: [
-          { id: 'alerts', label: 'Profile / Alerts' },
-          { id: 'api-settings', label: 'API Settings / Developer API' },
+          { id: 'invoices', label: 'GST Invoices & Receipts' },
+          { id: 'alerts', label: 'Profile / WhatsApp Alerts' },
           { id: 'security', label: 'Security / 2FA' },
           { id: 'ret-div', divider: true },
           { id: 'logout', label: 'Logout', danger: true, onClick: logout },
         ],
       },
+      { id: 'api-settings', label: 'Docs', icon: 'docs' },
     ],
-    [pendingComplaintsCount, pendingTransactionsCount, logout]
+    [pendingComplaintsCount, pendingTransactionsCount, pendingFundRequestsCount, logout]
   );
 
   async function handleRaiseComplaint(e) {
@@ -291,19 +309,26 @@ export default function RetailerDashboard() {
     }
   }
 
+  if (!isKycApproved) {
+    return <PartnerKycPage />;
+  }
+
   return (
     <DashboardLayout
+      layoutMode="b2b"
+      title=""
       subtitle={
         activeTab === 'recharge'
-          ? 'Overview of your live balance, purchases, sales, and commission'
-          : 'Check pending recharges, search transactions, raise disputes, and manage reports'
+          ? 'Live Partner Dashboard — your balance, recharges, earned commission, and personal daybook'
+          : 'Check your reports, raise disputes, and manage your account'
       }
-      navGroups={retailerNavGroups}
+      navGroups={partnerNavGroups}
       activeTab={activeTab}
       onTabChange={handleTabChange}
       onBrandClick={() => handleTabChange('recharge')}
       onWalletClick={() => handleTabChange('funds')}
       onCreditClick={() => handleTabChange('funds')}
+      onOpenSecurity={() => handleTabChange('security')}
       walletRefreshKey={walletRefreshKey}
       onRefresh={() => loadData(true)}
       refreshing={refreshing}
@@ -321,87 +346,19 @@ export default function RetailerDashboard() {
       )}
 
       {activeTab === 'recharge' && (
-        <div className="space-y-6">
-          <RetailerSummaryCards
-            summary={summaryData}
-            range={summaryRange}
-            onRangeChange={(nextRange) => setSummaryRange(nextRange)}
-            loading={summaryLoading}
-            onNavigateTab={handleTabChange}
-          />
-
-          <RetailerQuickPanels summary={summaryData} onNavigateTab={handleTabChange} />
-
-          <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-900">My Transactions</h2>
-              <AutoRefreshControl refreshing={refreshing} />
-            </div>
-            <TransactionsTable
-              transactions={transactions}
-              loading={loading}
-              renderAction={(txn) => {
-                const activeComp = complaints.find(
-                  (c) =>
-                    c.txn_id === txn.txn_id &&
-                    ['PENDING', 'OPEN', 'IN_PROGRESS'].includes(c.status)
-                );
-                if (activeComp) {
-                  return (
-                    <span
-                      title={`Complaint already pending (#${activeComp.id} — ${activeComp.status}). Wait until resolved.`}
-                      className="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 cursor-not-allowed"
-                    >
-                      Complaint #{activeComp.id} ({activeComp.status})
-                    </span>
-                  );
-                }
-                if (txn.status !== 'SUCCESS') {
-                  const msg =
-                    txn.status === 'FAILED'
-                      ? 'No Complaint (Already Refunded)'
-                      : 'No Complaint (Use Auto-Check)';
-                  return (
-                    <span
-                      title={msg}
-                      className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-400 cursor-not-allowed"
-                    >
-                      {msg}
-                    </span>
-                  );
-                }
-                return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setComplaintTxn(txn);
-                      setComplaintReason('');
-                    }}
-                    className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                  >
-                    Raise Complaint
-                  </button>
-                );
-              }}
-            />
-          </div>
-        </div>
+        <PartnerHomeDashboard
+          refreshKey={walletRefreshKey}
+          summary={summaryData}
+          onNavigate={handleTabChange}
+          onBanner={setBanner}
+        />
       )}
 
-      {(activeTab === 'txn-pending' ||
-        activeTab === 'txn-search' ||
-        activeTab === 'report-recharges' ||
-        activeTab === 'complaints') && (
+      {activeTab === 'complaints' && (
         <RetailerTransactionsHubSection
-          subTab={
-            activeTab === 'txn-search'
-              ? 'search'
-              : activeTab === 'report-recharges'
-              ? 'report'
-              : activeTab === 'complaints'
-              ? 'disputes'
-              : 'pending'
-          }
+          subTab="disputes"
+          hideHubTabs
+          hideRechargeForm
           onSubTabChange={handleTabChange}
           transactions={transactions}
           complaints={complaints}
@@ -419,6 +376,21 @@ export default function RetailerDashboard() {
           }}
           onBanner={setBanner}
         />
+      )}
+
+      {activeTab === 'search-transaction' && (
+        <PartnerSearchTransactionSection
+          complaints={complaints}
+          onRaiseComplaint={(txn) => {
+            setComplaintTxn(txn);
+            setComplaintReason('');
+          }}
+          onBanner={setBanner}
+        />
+      )}
+
+      {activeTab === 'report-recharges' && (
+        <RetailerRechargeReportSection onBanner={setBanner} />
       )}
 
       {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}

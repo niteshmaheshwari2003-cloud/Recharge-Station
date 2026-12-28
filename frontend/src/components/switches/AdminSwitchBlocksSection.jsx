@@ -111,7 +111,7 @@ export default function AdminSwitchBlocksSection({ users = [], vendors = [], onB
 
           {form.block_type === 'USER' && (
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Retailer</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
               <select
                 required
                 value={form.user_id}

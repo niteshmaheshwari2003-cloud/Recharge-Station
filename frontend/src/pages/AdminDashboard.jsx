@@ -25,6 +25,7 @@ import AdminSwitchesSection from '../components/AdminSwitchesSection';
 import AdminProfitRoiSection from '../components/AdminProfitRoiSection';
 import AdminWhatsAppSettingsSection from '../components/AdminWhatsAppSettingsSection';
 import AdminApiUsersSection from '../components/AdminApiUsersSection';
+import AdminKycRequestsSection from '../components/AdminKycRequestsSection';
 import TwoFactorSettingsSection from '../components/TwoFactorSettingsSection';
 import AdminSettingProfileSection from '../components/settings/AdminSettingProfileSection';
 import AdminSettingSmsApiSection from '../components/settings/AdminSettingSmsApiSection';
@@ -34,6 +35,7 @@ import AdminSettingServiceCheckSection from '../components/settings/AdminSetting
 import AdminSettingSmsLogsSection from '../components/settings/AdminSettingSmsLogsSection';
 import AdminSwitchOperatorCircleSection from '../components/switches/AdminSwitchOperatorCircleSection';
 import AdminSwitchCommonSection from '../components/switches/AdminSwitchCommonSection';
+import AdminCommonRouteSettingSection from '../components/switches/AdminCommonRouteSettingSection';
 import AdminSwitchReplaceSection from '../components/switches/AdminSwitchReplaceSection';
 import AdminSwitchBlocksSection from '../components/switches/AdminSwitchBlocksSection';
 import AdminSwitchStopMessagesSection from '../components/switches/AdminSwitchStopMessagesSection';
@@ -58,6 +60,8 @@ import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const SETTING_PATH_BY_TAB = {
+  'common-route-setting': '/admin/common-route-setting',
+  'users-kyc': '/admin/users/kyc',
   'purchase-complaints': '/admin/reports/complaints',
   'report-operator-pnl': '/admin/reports/operator-pnl',
   'report-retailer-sales': '/admin/reports/retailer-sales',
@@ -405,8 +409,9 @@ export default function AdminDashboard() {
         icon: 'users',
         items: [
           { id: 'users', label: 'Users & Wallet' },
-          { id: 'resellers-manage', label: 'Add / Manage Retailers' },
+          { id: 'resellers-manage', label: 'Add / Manage Partners' },
           { id: 'resellers-api-users', label: 'API Users' },
+          { id: 'users-kyc', label: 'KYC Requests' },
         ],
       },
       {
@@ -463,7 +468,7 @@ export default function AdminDashboard() {
           },
           { id: 'reports-analytics-div', divider: true },
           { id: 'report-operator-pnl', label: 'Operator P&L Report' },
-          { id: 'report-retailer-sales', label: 'Retailer Sales Report' },
+          { id: 'report-retailer-sales', label: 'Partner Sales Report' },
           { id: 'report-vendor-summary', label: 'Vendor Usage Summary' },
           { id: 'report-master-daybook', label: 'Master DayBook & Ledger' },
           { id: 'report-master-transactions', label: 'All Txns & Stuck Pending' },
@@ -476,6 +481,7 @@ export default function AdminDashboard() {
         items: [
           { id: 'switch-operator-circle', label: 'Operator/Circle Switch' },
           { id: 'switch-common', label: 'Common Switch' },
+          { id: 'common-route-setting', label: 'Common Route Setting' },
           { id: 'switch-replace', label: 'Replace Switch' },
           { id: 'switch-blocks', label: 'Block/Callback Route' },
           { id: 'switch-stop-messages', label: 'Stop Route Message' },
@@ -613,12 +619,12 @@ export default function AdminDashboard() {
       });
       setBanner({
         type: 'success',
-        text: `Created retailer "${data.user.name}" (${data.user.email}).`,
+        text: `Created partner "${data.user.name}" (${data.user.email}).`,
       });
       setNewRetailer({ name: '', email: '', password: '' });
       await loadAll(true);
     } catch (err) {
-      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to create retailer') });
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to create partner') });
     } finally {
       setCreatingRetailer(false);
     }
@@ -852,12 +858,12 @@ export default function AdminDashboard() {
       {activeTab === 'users' && (
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-slate-900">Retailers & Wallet Management</h2>
+            <h2 className="text-sm font-bold text-slate-900">Partners & Wallet Management</h2>
           </div>
           {loading ? (
-            <div className="py-10 text-center text-sm text-slate-500">Loading retailers...</div>
+            <div className="py-10 text-center text-sm text-slate-500">Loading partners...</div>
           ) : users.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-500">No retailers found.</div>
+            <div className="py-10 text-center text-sm text-slate-500">No partners found.</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -952,14 +958,14 @@ export default function AdminDashboard() {
       {activeTab === 'resellers-manage' && (
         <div className="space-y-6">
           <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
-            <h2 className="text-sm font-bold text-slate-900 mb-3">Add New Retailer Account</h2>
+            <h2 className="text-sm font-bold text-slate-900 mb-3">Add New Partner Account</h2>
             <form
               onSubmit={handleCreateRetailer}
               className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
             >
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Retailer Name *
+                  Partner Name *
                 </label>
                 <input
                   type="text"
@@ -977,7 +983,7 @@ export default function AdminDashboard() {
                   required
                   value={newRetailer.email}
                   onChange={(e) => setNewRetailer((r) => ({ ...r, email: e.target.value }))}
-                  placeholder="retailer@example.com"
+                  placeholder="partner@example.com"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -991,7 +997,7 @@ export default function AdminDashboard() {
                   required
                   value={newRetailer.password}
                   onChange={(e) => setNewRetailer((r) => ({ ...r, password: e.target.value }))}
-                  placeholder="Retailer@123"
+                  placeholder="Partner@123"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -1000,14 +1006,14 @@ export default function AdminDashboard() {
                 disabled={creatingRetailer}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                {creatingRetailer ? 'Creating...' : '+ Add Retailer'}
+                {creatingRetailer ? 'Creating...' : '+ Add Partner'}
               </button>
             </form>
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900">Manage Retailers</h2>
+              <h2 className="text-sm font-bold text-slate-900">Manage Partners</h2>
               <button
                 type="button"
                 onClick={() => setActiveTab('users')}
@@ -1367,6 +1373,14 @@ export default function AdminDashboard() {
         />
       )}
 
+      {activeTab === 'common-route-setting' && (
+        <AdminCommonRouteSettingSection
+          vendors={vendors}
+          onDataUpdated={() => loadAll(true)}
+          onBanner={setBanner}
+        />
+      )}
+
       {activeTab === 'switch-replace' && (
         <AdminSwitchReplaceSection
           vendors={vendors}
@@ -1438,6 +1452,8 @@ export default function AdminDashboard() {
 
       {activeTab === 'resellers-api-users' && <AdminApiUsersSection onBanner={setBanner} />}
 
+      {activeTab === 'users-kyc' && <AdminKycRequestsSection onBanner={setBanner} />}
+
       {activeTab === 'switches' && (
         <AdminSwitchesSection
           globalRechargeEnabled={globalRechargeEnabled}
@@ -1467,7 +1483,7 @@ export default function AdminDashboard() {
               className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
             >
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Retailer</label>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
                 <select
                   required
                   value={invoiceUserId}

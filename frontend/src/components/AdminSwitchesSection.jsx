@@ -186,7 +186,7 @@ export default function AdminSwitchesSection({
             <StatusBadge status={globalRechargeEnabled ? 'LIVE' : 'PAUSED'} />
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Instantly pause or resume all incoming recharge requests across every operator and retailer.
+            Instantly pause or resume all incoming recharge requests across every operator and partner.
           </p>
         </div>
         <button

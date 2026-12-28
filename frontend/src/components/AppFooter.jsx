@@ -7,7 +7,7 @@ const POLICY_DETAILS = {
   },
   terms: {
     title: 'Terms & Conditions — Recharge Station',
-    body: 'All wallet loads, virtual account (IMPS/NEFT/RTGS) transfers, commissions, and recharge API transactions are governed by Recharge Station settlement rules. Pending transactions are reconciled via automated vendor status checks, and confirmed failures are refunded atomically to the retailer wallet.',
+    body: 'All wallet loads, virtual account (IMPS/NEFT/RTGS) transfers, commissions, and recharge API transactions are governed by Recharge Station settlement rules. Pending transactions are reconciled via automated vendor status checks, and confirmed failures are refunded atomically to the partner wallet.',
   },
   support: {
     title: 'Support — Recharge Station',

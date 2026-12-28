@@ -45,6 +45,14 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
+            <Route
+              path="/partner/*"
+              element={
+                <ProtectedRoute allowedRole="RETAILER">
+                  <RetailerDashboard />
+                </ProtectedRoute>
+              }
+            />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>

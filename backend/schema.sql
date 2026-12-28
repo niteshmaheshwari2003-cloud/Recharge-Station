@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash VARCHAR(255) NULL,
   role ENUM('ADMIN', 'RETAILER') NOT NULL DEFAULT 'RETAILER',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
+  kyc_status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  kyc_rejection_reason VARCHAR(500) NULL,
   token_version INT UNSIGNED NOT NULL DEFAULT 1,
   two_factor_enabled TINYINT(1) NOT NULL DEFAULT 0,
   two_factor_secret VARCHAR(255) NULL,
@@ -555,4 +557,44 @@ CREATE TABLE IF NOT EXISTS operator_stocks (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_os_op_circle_status (operator, circle, status),
   INDEX idx_os_gst_type (gst_mode, type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS partner_kyc (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  business_name VARCHAR(200) NOT NULL,
+  entity_type ENUM('Proprietorship', 'Partnership', 'Pvt Ltd', 'Individual') NOT NULL DEFAULT 'Proprietorship',
+  aadhaar_number VARCHAR(20) NOT NULL,
+  aadhaar_front_path VARCHAR(255) NOT NULL,
+  aadhaar_back_path VARCHAR(255) NOT NULL,
+  pan_number VARCHAR(20) NOT NULL,
+  pan_card_path VARCHAR(255) NOT NULL,
+  gst_number VARCHAR(30) NULL,
+  gst_certificate_path VARCHAR(255) NULL,
+  cancelled_cheque_path VARCHAR(255) NULL,
+  status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'submitted',
+  rejection_reason VARCHAR(500) NULL,
+  reviewed_by BIGINT UNSIGNED NULL,
+  reviewed_at DATETIME NULL,
+  submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_partner_kyc_status (status),
+  CONSTRAINT fk_partner_kyc_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_partner_kyc_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS routing_rules (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
+  operator_id VARCHAR(64) NOT NULL,
+  circle VARCHAR(64) NOT NULL DEFAULT 'All',
+  vendor_id BIGINT UNSIGNED NOT NULL,
+  min_amount DECIMAL(12, 2) NOT NULL DEFAULT 1.00,
+  max_amount DECIMAL(12, 2) NOT NULL DEFAULT 100000.00,
+  priority INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_routing_lookup (status, operator_id, circle, priority),
+  INDEX idx_routing_vendor (vendor_id),
+  CONSTRAINT fk_routing_rules_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

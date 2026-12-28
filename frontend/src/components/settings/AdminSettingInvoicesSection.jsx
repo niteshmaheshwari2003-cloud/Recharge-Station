@@ -81,7 +81,7 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
           <div>
             <h2 className="text-sm font-bold text-slate-900">View GST Invoices</h2>
             <p className="text-xs text-slate-500">
-              Filter by retailer, billing month, or issue date, then preview/print or download PDF.
+              Filter by partner, billing month, or issue date, then preview/print or download PDF.
             </p>
           </div>
           <AutoRefreshControl refreshing={loading} />
@@ -95,13 +95,13 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
           className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
         >
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Retailer</label>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
             <select
               value={filters.user_id}
               onChange={(e) => setFilters((f) => ({ ...f, user_id: e.target.value }))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
             >
-              <option value="">All Retailers</option>
+              <option value="">All Partners</option>
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
                   #{u.id} - {u.name}
@@ -194,7 +194,7 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Invoice No</th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Retailer</th>
+                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Partner</th>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Month</th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">Subtotal</th>
                   <th className="px-4 py-3 text-right font-semibold text-slate-600">GST (18%)</th>

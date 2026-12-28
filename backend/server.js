@@ -17,8 +17,9 @@ const {
   RechargeRequestError,
   executeRechargeRequest,
 } = require('./services/rechargeService');
-const { getJwtSecret, verifyToken } = require('./middleware/auth');
-const { attachSocketServer } = require('./services/socketService');
+const { getJwtSecret, verifyToken, requireKycApproved } = require('./middleware/auth');
+const kycRoutes = require('./routes/kycRoutes');
+const { attachSocketServer, isOriginAllowed } = require('./services/socketService');
 const authRoutes = require('./routes/authRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const analyticsRoutes = require('./routes/analyticsRoutes');
@@ -46,15 +47,28 @@ const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 const app = express();
 app.use(
   cors({
-    origin: true,
+    origin(origin, callback) {
+      if (isOriginAllowed(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
     credentials: true,
     exposedHeaders: ['Content-Disposition'],
   })
 );
 app.use(express.json({ limit: '5mb' }));
+app.use('/uploads/kyc', (_req, res) => {
+  return res.status(403).json({
+    status: 'FORBIDDEN',
+    message: 'Direct access to KYC documents is disabled. Authentication required.',
+  });
+});
 app.use('/uploads', express.static(path.resolve(__dirname, 'uploads')));
 
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1', kycRoutes);
+app.use('/api', kycRoutes);
 app.use('/api/v1/admin/ai-audit', aiAuditRoutes);
 app.use('/api/admin/ai-audit', aiAuditRoutes);
 app.use('/api/v1/admin/reports', adminReportsRoutes);
@@ -64,8 +78,11 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/v1/retailer', retailerReportRoutes);
 app.use('/api/retailer', retailerReportRoutes);
+app.use('/api/v1/partner', retailerReportRoutes);
+app.use('/api/partner', retailerReportRoutes);
 app.use('/api/v1/admin', analyticsRoutes);
 app.use('/api/v1/admin', switchRoutes);
+app.use('/api/admin', switchRoutes);
 app.use('/api/v1/admin/settings', settingsRoutes);
 app.use('/api/v1/admin/daybook', daybookRoutes);
 app.use('/api/v1/admin/vendors', vendorRoutes);
@@ -181,7 +198,7 @@ async function handleRechargeSubmit(req, res) {
 app.post('/api/v1/recharge', handleRechargeSubmit);
 app.post('/api/recharge', handleRechargeSubmit);
 
-app.get('/api/v1/transactions', verifyToken, async (req, res) => {
+app.get('/api/v1/transactions', verifyToken, requireKycApproved, async (req, res) => {
   const statusFilter =
     typeof req.query.status === 'string' && req.query.status.trim() !== ''
       ? req.query.status.trim().toUpperCase()

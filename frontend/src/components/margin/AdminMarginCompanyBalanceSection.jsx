@@ -75,7 +75,7 @@ export default function AdminMarginCompanyBalanceSection({ onBanner }) {
         <div>
           <h2 className="text-sm font-bold text-slate-900">Company Balance &amp; Float Snapshot</h2>
           <p className="text-xs text-slate-500">
-            Live summary of Retailer Wallet liabilities, Credit/Dues receivables, and Vendor API
+            Live summary of Partner Wallet liabilities, Credit/Dues receivables, and Vendor API
             balances.
           </p>
         </div>
@@ -85,7 +85,7 @@ export default function AdminMarginCompanyBalanceSection({ onBanner }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
           <div className="text-xs font-semibold uppercase text-slate-500">
-            Total Retailer Wallet ({summary.retailer_count ?? 0})
+            Total Partner Wallet ({summary.retailer_count ?? 0})
           </div>
           <div className="mt-2 text-2xl font-bold text-slate-900">
             {formatINR(summary.total_retailer_wallet)}
@@ -100,7 +100,7 @@ export default function AdminMarginCompanyBalanceSection({ onBanner }) {
           <div className="mt-2 text-2xl font-bold text-amber-700">
             {formatINR(summary.total_credit_dues)}
           </div>
-          <div className="mt-1 text-[11px] text-amber-700">Negative retailer balances</div>
+          <div className="mt-1 text-[11px] text-amber-700">Negative partner balances</div>
         </div>
 
         <div className="rounded-xl bg-white p-5 border border-indigo-200 shadow-sm bg-indigo-50/30">
@@ -129,7 +129,7 @@ export default function AdminMarginCompanyBalanceSection({ onBanner }) {
             {formatINR(summary.net_company_float)}
           </div>
           <div className="mt-1 text-[11px] text-slate-600">
-            (Vendor Balances + Dues - Retailer Positive)
+            (Vendor Balances + Dues - Partner Positive)
           </div>
         </div>
       </div>

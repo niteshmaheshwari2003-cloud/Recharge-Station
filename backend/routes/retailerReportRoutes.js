@@ -1,13 +1,13 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken } = require('../middleware/auth');
+const { verifyToken, requireKycApproved } = require('../middleware/auth');
 
 const router = express.Router();
 
-router.use(verifyToken);
+router.use(verifyToken, requireKycApproved);
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED']);
+const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED', 'REFUNDED']);
 const VALID_LEDGER_TYPES = new Set([
   'ALL',
   'RECHARGE',
@@ -108,30 +108,46 @@ function buildRechargeFilters(userId, query) {
   const status = typeof query.status === 'string' ? query.status.trim().toUpperCase() : '';
   if (status && status !== 'ALL') {
     if (!VALID_TXN_STATUSES.has(status)) {
-      return { error: 'status must be ALL, ACCEPTED, PENDING, SUCCESS, or FAILED' };
+      return { error: 'status must be ALL, ACCEPTED, PENDING, SUCCESS, FAILED, or REFUNDED' };
     }
-    conditions.push('t.status = ?');
-    params.push(status);
+    if (status === 'PENDING') {
+      conditions.push("t.status IN ('PENDING', 'ACCEPTED')");
+    } else if (status === 'REFUNDED') {
+      conditions.push(
+        "(t.status = 'FAILED' OR EXISTS (SELECT 1 FROM wallet_ledger wl WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'REFUND'))"
+      );
+    } else {
+      conditions.push('t.status = ?');
+      params.push(status);
+    }
   }
 
-  const mobile = typeof query.mobile === 'string' ? query.mobile.trim() : '';
+  const mobile =
+    typeof (query.number ?? query.mobile) === 'string'
+      ? String(query.number ?? query.mobile).trim()
+      : '';
   if (mobile) {
     conditions.push('t.mobile LIKE ?');
     params.push(`%${mobile}%`);
   }
 
-  const txnId = typeof query.txn_id === 'string' ? query.txn_id.trim() : '';
+  const txnId =
+    typeof (query.txn_id ?? query.order_id ?? query.ref) === 'string'
+      ? String(query.txn_id ?? query.order_id ?? query.ref).trim()
+      : '';
   if (txnId) {
-    conditions.push('(t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.op_ref_id LIKE ?)');
-    params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
+    conditions.push(
+      '(t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
+    );
+    params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
   }
 
   const search = typeof query.search === 'string' ? query.search.trim() : '';
   if (search) {
     conditions.push(
-      '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
+      '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
     );
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
 
   return {
@@ -172,6 +188,89 @@ function formatRechargeRow(row) {
     status_msg: row.status_msg || null,
   };
 }
+
+// ============================================================================
+// 0. PARTNER SEARCH TRANSACTIONS (STRICTLY SCOPED TO req.user.id)
+// ============================================================================
+router.get('/transactions/search', async (req, res) => {
+  const filter = buildRechargeFilters(req.user.id, req.query);
+  if (filter.error) {
+    return res.status(400).json({ status: 'ERROR', message: filter.error });
+  }
+
+  const { page, limit, offset } = parsePagination(req.query, 25);
+
+  try {
+    const [[summaryRows], [rows]] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*) AS total_count,
+                SUM(CASE WHEN t.status = 'SUCCESS' THEN 1 ELSE 0 END) AS success_count,
+                SUM(CASE WHEN t.status IN ('PENDING', 'ACCEPTED') THEN 1 ELSE 0 END) AS pending_count,
+                SUM(CASE WHEN t.status = 'FAILED' THEN 1 ELSE 0 END) AS failed_count,
+                COALESCE(SUM(CASE WHEN t.status = 'SUCCESS' THEN t.amount ELSE 0 END), 0) AS total_success_amount,
+                COALESCE(SUM(CASE WHEN t.status = 'SUCCESS' THEN COALESCE(NULLIF(t.user_comm, 0), t.retailer_comm_amount, 0) ELSE 0 END), 0) AS total_commission_earned
+         FROM transactions t
+         ${filter.whereClause}`,
+        filter.params
+      ),
+      pool.query(
+        `SELECT t.id, t.txn_id, t.our_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
+                t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
+                t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
+                (SELECT wl.opening_balance
+                 FROM wallet_ledger wl
+                 WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
+                 ORDER BY wl.id ASC LIMIT 1) AS opening_bal,
+                (SELECT wl.closing_balance
+                 FROM wallet_ledger wl
+                 WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
+                 ORDER BY wl.id ASC LIMIT 1) AS closing_bal,
+                EXISTS (
+                  SELECT 1 FROM wallet_ledger wl_ref
+                  WHERE wl_ref.txn_id = t.txn_id AND wl_ref.user_id = t.user_id AND wl_ref.type = 'REFUND'
+                ) AS is_refunded,
+                (SELECT c.id
+                 FROM complaints c
+                 WHERE c.transaction_id = t.id
+                   AND c.user_id = t.user_id
+                   AND c.status IN ('OPEN', 'PENDING', 'IN_PROGRESS')
+                 ORDER BY c.id DESC LIMIT 1) AS active_complaint_id
+         FROM transactions t
+         ${filter.whereClause}
+         ORDER BY t.created_at DESC, t.id DESC
+         LIMIT ? OFFSET ?`,
+        [...filter.params, limit, offset]
+      ),
+    ]);
+
+    const agg = summaryRows[0] || {};
+    const total = Number(agg.total_count || 0);
+
+    return res.status(200).json({
+      status: 'OK',
+      total,
+      page,
+      limit,
+      summary: {
+        total_count: total,
+        success_count: Number(agg.success_count || 0),
+        pending_count: Number(agg.pending_count || 0),
+        failed_count: Number(agg.failed_count || 0),
+        total_success_amount: round2(agg.total_success_amount),
+        total_commission_earned: round2(agg.total_commission_earned),
+      },
+      transactions: rows.map((row) => ({
+        ...formatRechargeRow(row),
+        user_req_id: row.user_req_id || null,
+        is_refunded: Boolean(row.is_refunded),
+        active_complaint_id: row.active_complaint_id ? Number(row.active_complaint_id) : null,
+      })),
+    });
+  } catch (err) {
+    console.error('Partner search transactions error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
 
 // ============================================================================
 // 1. RETAILER RECHARGE REPORT & CSV EXPORT
@@ -893,6 +992,10 @@ router.get('/dashboard-summary', async (req, res) => {
   const rawRange = String(req.query.range || 'today').trim().toLowerCase();
   const range = ['today', '7d', '30d', 'all'].includes(rawRange) ? rawRange : 'today';
   const startDt = getDashboardRangeStart(range);
+  const todayIst = getTodayIstDate();
+  const todayStart = `${todayIst} 00:00:00`;
+  const todayEnd = `${todayIst} 23:59:59`;
+  const sevenDaysStart = getDashboardRangeStart('7d');
 
   try {
     const [
@@ -905,6 +1008,16 @@ router.get('/dashboard-summary', async (req, res) => {
       [fundRows],
       [vanRows],
       [adminLoadRows],
+      [todayTxnRows],
+      [todayLoadRows],
+      [todayBeforeRows],
+      [todayFirstRows],
+      [openComplaintRows],
+      [pendingFundRows],
+      [salesByOpRows],
+      [daybookTxnRows],
+      [daybookLoadRows],
+      [activeStockRows],
     ] = await Promise.all([
       pool.execute('SELECT wallet_balance FROM users WHERE id = ? LIMIT 1', [req.user.id]),
       pool.execute(
@@ -985,6 +1098,102 @@ router.get('/dashboard-summary', async (req, res) => {
           [req.user.id]
         )
         .catch(() => [[]]),
+      // Partner-scoped today KPI totals (always filtered strictly by req.user.id)
+      pool.execute(
+        `SELECT SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS today_success_count,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END), 0) AS today_sales_total,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN COALESCE(NULLIF(user_comm, 0), retailer_comm_amount, 0) ELSE 0 END), 0) AS today_commission_earned,
+                SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS today_failed_count,
+                COALESCE(SUM(CASE WHEN status = 'FAILED' THEN amount ELSE 0 END), 0) AS today_failed_refunded
+         FROM transactions
+         WHERE user_id = ? AND created_at >= ? AND created_at <= ?`,
+        [req.user.id, todayStart, todayEnd]
+      ),
+      pool.execute(
+        `SELECT COALESCE(SUM(CASE
+                  WHEN txn_type IN ('FUND_LOAD', 'VAN_LOAD', 'CREDIT_GIVEN')
+                    OR (type = 'CREDIT' AND txn_id IS NULL)
+                  THEN amount ELSE 0 END), 0) AS today_wallet_loaded
+         FROM wallet_ledger
+         WHERE user_id = ? AND created_at >= ? AND created_at <= ?`,
+        [req.user.id, todayStart, todayEnd]
+      ),
+      pool.execute(
+        `SELECT closing_balance
+         FROM wallet_ledger
+         WHERE user_id = ? AND created_at < ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [req.user.id, todayStart]
+      ),
+      pool.execute(
+        `SELECT opening_balance
+         FROM wallet_ledger
+         WHERE user_id = ? AND created_at >= ?
+         ORDER BY created_at ASC, id ASC
+         LIMIT 1`,
+        [req.user.id, todayStart]
+      ),
+      pool
+        .execute(
+          `SELECT COUNT(*) AS cnt
+           FROM complaints
+           WHERE user_id = ? AND UPPER(status) IN ('PENDING', 'OPEN', 'IN_PROGRESS')`,
+          [req.user.id]
+        )
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS amt
+           FROM fund_requests
+           WHERE user_id = ? AND UPPER(status) = 'PENDING'`,
+          [req.user.id]
+        )
+        .catch(() => [[{ cnt: 0, amt: 0 }]]),
+      pool.execute(
+        `SELECT UPPER(COALESCE(NULLIF(TRIM(operator), ''), 'UNKNOWN')) AS operator,
+                COALESCE(SUM(amount), 0) AS amount,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(COALESCE(NULLIF(user_comm, 0), retailer_comm_amount, 0)), 0) AS commission
+         FROM transactions
+         WHERE user_id = ? AND status = 'SUCCESS' AND created_at >= ? AND created_at <= ?
+         GROUP BY UPPER(COALESCE(NULLIF(TRIM(operator), ''), 'UNKNOWN'))
+         ORDER BY amount DESC`,
+        [req.user.id, todayStart, todayEnd]
+      ),
+      pool.execute(
+        `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day_date,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN amount ELSE 0 END), 0) AS sales_amount,
+                SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS sales_count,
+                COALESCE(SUM(CASE WHEN status = 'SUCCESS' THEN COALESCE(NULLIF(user_comm, 0), retailer_comm_amount, 0) ELSE 0 END), 0) AS commission_amount,
+                COALESCE(SUM(CASE WHEN status = 'FAILED' THEN amount ELSE 0 END), 0) AS refund_amount
+         FROM transactions
+         WHERE user_id = ? AND created_at >= ?
+         GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+         ORDER BY day_date DESC
+         LIMIT 7`,
+        [req.user.id, sevenDaysStart]
+      ),
+      pool.execute(
+        `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day_date,
+                COALESCE(SUM(CASE
+                  WHEN txn_type IN ('FUND_LOAD', 'VAN_LOAD', 'CREDIT_GIVEN')
+                    OR (type = 'CREDIT' AND txn_id IS NULL)
+                  THEN amount ELSE 0 END), 0) AS load_amount
+         FROM wallet_ledger
+         WHERE user_id = ? AND created_at >= ?
+         GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')`,
+        [req.user.id, sevenDaysStart]
+      ),
+      pool
+        .execute(
+          `SELECT UPPER(TRIM(operator)) AS operator,
+                  COALESCE(SUM(available_stock), 0) AS available_stock
+           FROM operator_stocks
+           WHERE status = 'ACTIVE'
+           GROUP BY UPPER(TRIM(operator))`
+        )
+        .catch(() => [[]]),
     ]);
 
     const currentWalletBalance = round2(userRows[0]?.wallet_balance || 0);
@@ -997,6 +1206,100 @@ router.get('/dashboard-summary', async (req, res) => {
         ? round2(firstInRangeRows[0].opening_balance)
         : currentWalletBalance;
     const closingBalance = currentWalletBalance;
+
+    const todayAgg = todayTxnRows[0] || {};
+    const todayOpeningBalance =
+      todayBeforeRows.length > 0
+        ? round2(todayBeforeRows[0].closing_balance)
+        : todayFirstRows.length > 0
+        ? round2(todayFirstRows[0].opening_balance)
+        : currentWalletBalance;
+
+    // Live pending / lock strictly for this partner across all open txns
+    const [[allPendingRows]] = await pool.execute(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS amt
+       FROM transactions
+       WHERE user_id = ? AND status IN ('PENDING', 'ACCEPTED')`,
+      [req.user.id]
+    );
+
+    const todaySalesByOp = salesByOpRows.map((r) => {
+      const amount = round2(r.amount);
+      const commission = round2(r.commission);
+      return {
+        operator: r.operator,
+        amount,
+        count: Number(r.cnt || 0),
+        commission,
+        avgPercent: amount > 0 ? round2((commission / amount) * 100) : 0,
+      };
+    });
+    const salesTotAmt = round2(todaySalesByOp.reduce((s, r) => s + r.amount, 0));
+    const salesTotCnt = todaySalesByOp.reduce((s, r) => s + r.count, 0);
+    const salesTotComm = round2(todaySalesByOp.reduce((s, r) => s + r.commission, 0));
+
+    const loadByDate = new Map(
+      (daybookLoadRows || []).map((r) => [String(r.day_date), round2(r.load_amount)])
+    );
+    const txnByDate = new Map((daybookTxnRows || []).map((r) => [String(r.day_date), r]));
+    const allDayDates = Array.from(
+      new Set([...Array.from(txnByDate.keys()), ...Array.from(loadByDate.keys())])
+    )
+      .sort()
+      .reverse()
+      .slice(0, 7);
+
+    const personalDaybookRows = allDayDates.map((d) => {
+      const tx = txnByDate.get(d);
+      return {
+        date: d,
+        loads: loadByDate.get(d) || 0,
+        sales: round2(tx?.sales_amount || 0),
+        salesCount: Number(tx?.sales_count || 0),
+        commission: round2(tx?.commission_amount || 0),
+        refunds: round2(tx?.refund_amount || 0),
+      };
+    });
+    const personalDaybookTotals = {
+      loads: round2(personalDaybookRows.reduce((s, r) => s + r.loads, 0)),
+      sales: round2(personalDaybookRows.reduce((s, r) => s + r.sales, 0)),
+      salesCount: personalDaybookRows.reduce((s, r) => s + r.salesCount, 0),
+      commission: round2(personalDaybookRows.reduce((s, r) => s + r.commission, 0)),
+      refunds: round2(personalDaybookRows.reduce((s, r) => s + r.refunds, 0)),
+    };
+
+    const marginByOp = new Map(
+      slabRows.map((s) => [String(s.operator_code || '').trim().toUpperCase(), round2(s.commission_percent)])
+    );
+    const stockMap = new Map(
+      (activeStockRows || []).map((s) => [String(s.operator || '').trim().toUpperCase(), round2(s.available_stock)])
+    );
+    const STOCK_OPERATORS = [
+      { key: 'D2H', name: 'Videocon d2h', aliases: ['D2H', 'VIDEOCON_D2H', 'VIDEOCON'] },
+      { key: 'VI', name: 'Vi', aliases: ['VI', 'VODAFONE', 'IDEA'] },
+      { key: 'DISHTV', name: 'DishTV', aliases: ['DISHTV', 'DISH_TV'] },
+      { key: 'BSNL_TT', name: 'BSNL Talktime', aliases: ['BSNL_TT', 'BSNL'] },
+      { key: 'AIRTEL', name: 'Airtel', aliases: ['AIRTEL'] },
+      { key: 'JIO', name: 'Jio', aliases: ['JIO', 'RELIANCE_JIO'] },
+      { key: 'TATASKY', name: 'Tata Sky', aliases: ['TATASKY', 'TATA_PLAY', 'TATA_SKY'] },
+      { key: 'BSNL_STV', name: 'BSNL Special', aliases: ['BSNL_STV', 'BSNL_SPECIAL'] },
+      { key: 'SUN_DIRECT', name: 'Sun Direct', aliases: ['SUN_DIRECT', 'SUNDIRECT'] },
+      { key: 'AIRTEL_DTH', name: 'Airtel Digital TV', aliases: ['AIRTEL_DTH', 'AIRTEL_DIGITAL_TV'] },
+    ];
+    const partnerStockByOp = STOCK_OPERATORS.map((op) => {
+      const stockKey = op.aliases.find((a) => stockMap.has(a));
+      const marginKey = op.aliases.find((a) => marginByOp.has(a));
+      return {
+        key: op.key,
+        operator: op.name,
+        code: stockKey || op.key,
+        myCommissionPercent: marginKey ? marginByOp.get(marginKey) : 0,
+        availableAmount: stockKey ? stockMap.get(stockKey) : 0,
+      };
+    });
+    const partnerStockTotal = round2(
+      partnerStockByOp.reduce((s, r) => s + Number(r.availableAmount || 0), 0)
+    );
 
     const combinedLoads = [
       ...(Array.isArray(fundRows) ? fundRows : []).map((f) => ({
@@ -1030,6 +1333,7 @@ router.get('/dashboard-summary', async (req, res) => {
     return res.status(200).json({
       status: 'OK',
       range,
+      date: todayIst,
       currentWalletBalance,
       creditDues,
       totalWalletLoaded: round2(loadSumRows[0]?.total_wallet_loaded),
@@ -1048,6 +1352,30 @@ router.get('/dashboard-summary', async (req, res) => {
         commission_percent: round2(s.commission_percent),
         margin_type: 'PERCENT',
       })),
+      // Partner-scoped fields mirroring Admin Dashboard layout
+      pendingRecharges: Number(allPendingRows[0]?.cnt || 0),
+      lockAmount: round2(allPendingRows[0]?.amt || 0),
+      openComplaints: Number(openComplaintRows[0]?.cnt || 0),
+      pendingFundRequests: Number(pendingFundRows[0]?.cnt || 0),
+      pendingFundRequestsAmount: round2(pendingFundRows[0]?.amt || 0),
+      todaySuccessCount: Number(todayAgg.today_success_count || 0),
+      todaySalesTotal: round2(todayAgg.today_sales_total || 0),
+      todayCommissionEarned: round2(todayAgg.today_commission_earned || 0),
+      todayWalletLoaded: round2(todayLoadRows[0]?.today_wallet_loaded || 0),
+      todayFailedCount: Number(todayAgg.today_failed_count || 0),
+      todayFailedRefunded: round2(todayAgg.today_failed_refunded || 0),
+      todayOpeningBalance,
+      todaySalesByOp,
+      todaySalesTotals: {
+        amount: salesTotAmt,
+        count: salesTotCnt,
+        commission: salesTotComm,
+        avgPercent: salesTotAmt > 0 ? round2((salesTotComm / salesTotAmt) * 100) : 0,
+      },
+      personalDaybookRows,
+      personalDaybookTotals,
+      partnerStockByOp,
+      partnerStockTotal,
     });
   } catch (err) {
     console.error('Retailer dashboard summary error:', err);

@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
 const { emitAdminNavCounts, emitToRoom } = require('../services/socketService');
 
@@ -42,7 +42,7 @@ function formatFundRequest(row) {
   };
 }
 
-router.get('/banks', verifyToken, async (req, res) => {
+router.get('/banks', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT id, bank_name, account_name, account_number, ifsc_code, upi_id, is_active, created_at
@@ -63,7 +63,7 @@ router.get('/banks', verifyToken, async (req, res) => {
   }
 });
 
-router.post('/fund-requests', verifyToken, async (req, res) => {
+router.post('/fund-requests', verifyToken, requireKycApproved, async (req, res) => {
   const parsedAmount = Number(req.body?.amount);
   const amount = Math.round(parsedAmount * 100) / 100;
   const utrNumber = typeof req.body?.utr_number === 'string' ? req.body.utr_number.trim() : '';
@@ -177,7 +177,7 @@ router.post('/fund-requests', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/fund-requests', verifyToken, async (req, res) => {
+router.get('/fund-requests', verifyToken, requireKycApproved, async (req, res) => {
   const isAdmin = req.user.role === 'ADMIN';
   const statusFilter =
     typeof req.query.status === 'string' && req.query.status.trim() !== ''

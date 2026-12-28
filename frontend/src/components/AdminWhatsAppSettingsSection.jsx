@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import client from '../api/client';
+import client, { API_BASE_URL } from '../api/client';
 import StatusBadge from './StatusBadge';
 import { getApiErrorMessage } from '../utils/formatters';
 
@@ -16,10 +16,7 @@ export default function AdminWhatsAppSettingsSection({ onBanner }) {
   const [saving, setSaving] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
 
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.protocol}//${window.location.hostname}:5000/api/v1/whatsapp/webhook`
-      : 'http://127.0.0.1:5000/api/v1/whatsapp/webhook';
+  const webhookUrl = `${API_BASE_URL}/whatsapp/webhook`;
 
   const fetchSettings = useCallback(async () => {
     setLoading(true);
@@ -92,7 +89,7 @@ export default function AdminWhatsAppSettingsSection({ onBanner }) {
               WhatsApp Bot & Low-Balance Alerts
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Configure Meta WhatsApp Business Cloud API auto-replies and proactive retailer
+              Configure Meta WhatsApp Business Cloud API auto-replies and proactive partner
               low-balance notifications.
             </p>
           </div>
@@ -138,7 +135,7 @@ export default function AdminWhatsAppSettingsSection({ onBanner }) {
                 />
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Alert retailers on WhatsApp when wallet drops below their threshold.
+                Alert partners on WhatsApp when wallet drops below their threshold.
               </p>
             </div>
             <button

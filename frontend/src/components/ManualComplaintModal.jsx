@@ -51,7 +51,7 @@ export default function ManualComplaintModal({
           <div>
             <h3 className="text-lg font-bold text-slate-900">Add Manual Complaint</h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Raise a dispute on behalf of a retailer (e.g. WhatsApp/call) and run an instant vendor
+              Raise a dispute on behalf of a partner (e.g. WhatsApp/call) and run an instant vendor
               status check.
             </p>
           </div>
@@ -87,7 +87,7 @@ export default function ManualComplaintModal({
               rows={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="e.g., Retailer called on WhatsApp — customer did not receive recharge"
+              placeholder="e.g., Partner called on WhatsApp — customer did not receive recharge"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
             />
           </div>

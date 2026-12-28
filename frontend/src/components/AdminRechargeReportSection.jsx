@@ -232,7 +232,7 @@ export default function AdminRechargeReportSection({
         type: 'success',
         text:
           targetStatus === 'FAILED'
-            ? `Simulated FAILED callback for ${txn.txn_id} and refunded ${formatINR(txn.amount)} to ${txn.user_name || 'retailer'}.`
+            ? `Simulated FAILED callback for ${txn.txn_id} and refunded ${formatINR(txn.amount)} to ${txn.user_name || 'partner'}.`
             : `Simulated SUCCESS callback for ${txn.txn_id} (OP Ref: ${data.op_ref_id || '-'}).`,
       });
       await fetchReport();
