@@ -8,6 +8,7 @@ const {
   reserveAndDeductStockInTx,
 } = require('./stockService');
 const { emitRechargeUpdated } = require('./socketService');
+const { ensureDispatchColumns } = require('./dispatchService');
 
 class RechargeRequestError extends Error {
   constructor(statusCode, status, message, extra = {}, errorCode = null) {
@@ -58,6 +59,8 @@ async function executeRechargeRequest({
   let transactionCommitted = false;
 
   try {
+    await ensureDispatchColumns();
+
     if (!isUserActive) {
       throw new RechargeRequestError(
         403,

@@ -23,6 +23,7 @@ const INITIAL_FILTERS = {
   status: 'ALL',
   user_id: '',
   vendor_id: '',
+  unhit_only: false,
 };
 
 export default function AdminRechargeReportSection({
@@ -60,6 +61,7 @@ export default function AdminRechargeReportSection({
 
   const [transactions, setTransactions] = useState([]);
   const [total, setTotal] = useState(0);
+  const [unhitPendingCount, setUnhitPendingCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [resendingTxnId, setResendingTxnId] = useState('');
@@ -82,6 +84,7 @@ export default function AdminRechargeReportSection({
     if (filters.status && filters.status !== 'ALL') params.status = filters.status;
     if (filters.user_id) params.user_id = filters.user_id;
     if (filters.vendor_id) params.vendor_id = filters.vendor_id;
+    if (filters.unhit_only) params.unhit_only = '1';
     return params;
   }, []);
 
@@ -93,6 +96,9 @@ export default function AdminRechargeReportSection({
         const { data } = await client.get('/admin/transactions', { params });
         setTransactions(data.transactions || []);
         setTotal(Number(data.total || 0));
+        if (data.unhit_pending_count !== undefined) {
+          setUnhitPendingCount(Number(data.unhit_pending_count || 0));
+        }
       } catch (err) {
         if (!silent) {
           onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load recharge report') });
@@ -242,7 +248,32 @@ export default function AdminRechargeReportSection({
     }
   }
 
-  const isBulkActionView = presetStatus === 'PENDING' || presetStatus === 'ACCEPTED';
+  const isBulkActionView =
+    presetStatus === 'PENDING' || presetStatus === 'ACCEPTED' || selectedTxns.length > 0;
+
+  const visibleUnhitTxns = useMemo(
+    () =>
+      transactions.filter(
+        (t) => (t.status === 'PENDING' || t.status === 'ACCEPTED') && !t.api_sent_at
+      ),
+    [transactions]
+  );
+
+  function handleSelectAllUnhit() {
+    if (visibleUnhitTxns.length === 0) return;
+    const next = { ...selectedIds };
+    for (const txn of visibleUnhitTxns) {
+      next[txn.txn_id] = true;
+    }
+    setSelectedIds(next);
+  }
+
+  function handleToggleUnhitOnly() {
+    const nextVal = !appliedFilters.unhit_only;
+    setDraftFilters((prev) => ({ ...prev, unhit_only: nextVal }));
+    setAppliedFilters((prev) => ({ ...prev, unhit_only: nextVal }));
+    setPage(1);
+  }
 
   const selectedTxns = useMemo(
     () => transactions.filter((txn) => Boolean(selectedIds[txn.txn_id])),
@@ -281,6 +312,30 @@ export default function AdminRechargeReportSection({
       <div className="rounded-xl bg-white px-5 py-3.5 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="text-sm font-bold text-slate-900">{title || 'Recharge Report'}</div>
+          {(presetStatus === 'PENDING' || unhitPendingCount > 0) && (
+            <button
+              type="button"
+              onClick={handleToggleUnhitOnly}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold transition-colors ${
+                appliedFilters.unhit_only
+                  ? 'bg-rose-600 text-white border-rose-700'
+                  : unhitPendingCount > 0
+                  ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+              }`}
+            >
+              <span>NOT SENT TO VENDOR: {unhitPendingCount}</span>
+            </button>
+          )}
+          {visibleUnhitTxns.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSelectAllUnhit}
+              className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+            >
+              Select All Unhit ({visibleUnhitTxns.length})
+            </button>
+          )}
           {isBulkActionView && selectedTxns.length > 0 && (
             <span className="inline-flex items-center rounded-full bg-indigo-100 border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
               {selectedTxns.length} selected
@@ -553,7 +608,9 @@ export default function AdminRechargeReportSection({
                     Quick Actions
                   </th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">ReqTime</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">ApiSentAt</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">ResTime</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">LastError</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">StatusMsg</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Circle</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">OurTxnId</th>
@@ -571,9 +628,17 @@ export default function AdminRechargeReportSection({
               <tbody className="divide-y divide-slate-100 bg-white">
                 {transactions.map((txn) => {
                   const canResend = txn.status === 'PENDING' || txn.status === 'ACCEPTED';
+                  const isUnhitPending = canResend && !txn.api_sent_at;
                   const msgExpanded = Boolean(expandedMsgIds[txn.txn_id]);
                   return (
-                    <tr key={txn.txn_id} className="hover:bg-slate-50">
+                    <tr
+                      key={txn.txn_id}
+                      className={
+                        isUnhitPending
+                          ? 'bg-rose-50/75 hover:bg-rose-100/70'
+                          : 'hover:bg-slate-50'
+                      }
+                    >
                       <td className="px-3 py-2.5">
                         <input
                           type="checkbox"
@@ -655,7 +720,17 @@ export default function AdminRechargeReportSection({
                             }
                           />
                         ) : (
-                          <StatusBadge status={txn.status} />
+                          <div className="inline-flex items-center gap-1.5">
+                            <StatusBadge status={txn.status} />
+                            {isUnhitPending && (
+                              <span
+                                title={txn.last_error || 'Vendor HTTP request has not been sent yet'}
+                                className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm"
+                              >
+                                NOT SENT TO VENDOR
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
@@ -704,8 +779,24 @@ export default function AdminRechargeReportSection({
                       <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
                         {formatDateTime(txn.req_time || txn.created_at)}
                       </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {txn.api_sent_at ? (
+                          <span className="text-slate-600">{formatDateTime(txn.api_sent_at)}</span>
+                        ) : (
+                          <span className="font-bold text-rose-600">NOT SENT</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
                         {formatDateTime(txn.res_time)}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-rose-700">
+                        {txn.last_error ? (
+                          <span title={txn.last_error} className="block max-w-[180px] truncate">
+                            {txn.last_error}
+                          </span>
+                        ) : (
+                          '-'
+                        )}
                       </td>
                       <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600">
                         {txn.status_msg ? (

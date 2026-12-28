@@ -72,6 +72,8 @@ export function mergeTransactionSocketUpdate(prevList, payload) {
       vendor_id: payload.vendor_id ?? row.vendor_id,
       vendor_name: payload.vendor_name ?? row.vendor_name,
       res_time: payload.res_time ?? row.res_time,
+      api_sent_at: payload.api_sent_at !== undefined ? payload.api_sent_at : row.api_sent_at,
+      last_error: payload.last_error !== undefined ? payload.last_error : row.last_error,
       status_msg: payload.status_msg ?? row.status_msg,
       user_comm: payload.user_comm !== undefined ? payload.user_comm : row.user_comm,
       vendor_comm: payload.vendor_comm !== undefined ? payload.vendor_comm : row.vendor_comm,

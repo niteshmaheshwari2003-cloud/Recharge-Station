@@ -195,7 +195,7 @@ async function emitRechargeUpdated(data = {}) {
     const [rows] = await pool.execute(
       `SELECT t.id, t.txn_id, t.our_txn_id, t.user_id, t.mobile, t.operator, t.circle,
               t.vendor_id, v.name AS vendor_name, t.amount, t.status, t.op_ref_id,
-              t.op_txn_id, t.vendor_txn_id, t.req_time, t.res_time, t.status_msg,
+              t.op_txn_id, t.vendor_txn_id, t.req_time, t.res_time, t.api_sent_at, t.last_error, t.status_msg,
               t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
               u.wallet_balance
        FROM transactions t
@@ -232,6 +232,8 @@ async function emitRechargeUpdated(data = {}) {
       vendor_txn_id: row?.vendor_txn_id || data.vendorTxnId || null,
       req_time: row?.req_time || null,
       res_time: row?.res_time || null,
+      api_sent_at: row?.api_sent_at || null,
+      last_error: row?.last_error || null,
       status_msg: row?.status_msg || null,
       user_comm: row ? Number(row.user_comm || 0) : 0,
       vendor_comm: row ? Number(row.vendor_comm || 0) : 0,

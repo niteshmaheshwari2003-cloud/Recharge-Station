@@ -17,6 +17,13 @@ export default function AdminBulkActionBar({
   const [modalError, setModalError] = useState('');
 
   const selectedCount = selectedTxns.length;
+  const unhitSelectedCount = useMemo(
+    () =>
+      selectedTxns.filter(
+        (txn) => (txn.status === 'PENDING' || txn.status === 'ACCEPTED') && !txn.api_sent_at
+      ).length,
+    [selectedTxns]
+  );
   const totalSelectedAmount = useMemo(
     () =>
       selectedTxns.reduce((sum, txn) => sum + (Number.isFinite(Number(txn.amount)) ? Number(txn.amount) : 0), 0),
@@ -137,6 +144,11 @@ export default function AdminBulkActionBar({
           <span className="inline-flex items-center rounded-full bg-indigo-600 px-3 py-1 text-xs font-bold text-white shadow-sm">
             {selectedCount} selected
           </span>
+          {unhitSelectedCount > 0 && (
+            <span className="inline-flex items-center rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-sm">
+              {unhitSelectedCount} NOT SENT TO VENDOR
+            </span>
+          )}
           <span className="text-xs font-semibold text-slate-700">
             Total Amount: <span className="font-bold text-slate-900">{formatINR(totalSelectedAmount)}</span>
           </span>
@@ -169,7 +181,7 @@ export default function AdminBulkActionBar({
             }}
             className="rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-amber-600 disabled:opacity-50 cursor-pointer"
           >
-            Bulk Resend
+            Retry ({selectedCount})
           </button>
 
           <button
@@ -177,12 +189,16 @@ export default function AdminBulkActionBar({
             disabled={isBusy}
             onClick={() => {
               setModalError('');
-              setForceFailRemark('');
+              setForceFailRemark(
+                unhitSelectedCount > 0
+                  ? 'Unhit pending recharge — never reached vendor API; auto-refunded'
+                  : ''
+              );
               setShowForceFailModal(true);
             }}
             className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 disabled:opacity-50 cursor-pointer"
           >
-            Bulk Force Fail &amp; Refund
+            Fail &amp; Auto-Refund ({selectedCount})
           </button>
         </div>
       </div>
@@ -195,7 +211,7 @@ export default function AdminBulkActionBar({
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Confirm Bulk Resend</h3>
+                <h3 className="text-base font-bold text-slate-900">Confirm Bulk Retry</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Re-queue {selectedCount} selected transaction(s) ({formatINR(totalSelectedAmount)}).
                 </p>
@@ -250,7 +266,7 @@ export default function AdminBulkActionBar({
                 disabled={isBusy}
                 className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
               >
-                {busyAction === 'resend' ? 'Queueing...' : `Confirm Resend (${selectedCount})`}
+                {busyAction === 'resend' ? 'Retrying...' : `Confirm Retry (${selectedCount})`}
               </button>
             </div>
           </form>
@@ -265,7 +281,7 @@ export default function AdminBulkActionBar({
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-bold text-red-700">Bulk Force Fail &amp; Refund</h3>
+                <h3 className="text-base font-bold text-red-700">Fail &amp; Auto-Refund</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   This atomically marks eligible transactions FAILED, refunds wallets, and clears 60s duplicate locks.
                 </p>
@@ -326,7 +342,7 @@ export default function AdminBulkActionBar({
               >
                 {busyAction === 'force-fail'
                   ? 'Refunding...'
-                  : `Force Fail & Refund (${selectedCount})`}
+                  : `Fail & Auto-Refund (${selectedCount})`}
               </button>
             </div>
           </form>

@@ -9,6 +9,7 @@ const {
 const { processLateSuccessReDebit } = require('../services/reDebitService');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
 const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/aiAuditService');
+const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
 
 const router = express.Router();
 
@@ -498,6 +499,10 @@ function buildTransactionsFilter(query) {
     params.push(`${dateTo} 00:00:00`);
   }
 
+  if (query.unhit_only === '1' || query.unhit_only === 'true') {
+    conditions.push('t.api_sent_at IS NULL');
+  }
+
   return {
     whereClause: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
     params,
@@ -547,21 +552,33 @@ router.get('/transactions', async (req, res) => {
   const offset = (page - 1) * limit;
 
   try {
-    const [countRows] = await pool.query(
-      `SELECT COUNT(*) AS total
-       FROM transactions t
-       JOIN users u ON u.id = t.user_id
-       LEFT JOIN vendors v ON v.id = t.vendor_id
-       ${filter.whereClause}`,
-      filter.params
-    );
+    await ensureDispatchColumns();
+
+    const [[countRows], [unhitRows]] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*) AS total
+         FROM transactions t
+         JOIN users u ON u.id = t.user_id
+         LEFT JOIN vendors v ON v.id = t.vendor_id
+         ${filter.whereClause}`,
+        filter.params
+      ),
+      pool.query(
+        `SELECT COUNT(*) AS cnt
+         FROM transactions t
+         WHERE t.status IN ('PENDING', 'ACCEPTED')
+           AND t.api_sent_at IS NULL`
+      ),
+    ]);
     const total = Number(countRows[0]?.total || 0);
+    const unhitPendingCount = Number(unhitRows[0]?.cnt || 0);
 
     const [rows] = await pool.query(
       `SELECT t.id, t.txn_id, t.user_id, u.name AS user_name, u.email AS user_email,
               t.vendor_id, v.name AS vendor_name,
               t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id,
-              t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
+              t.req_time, t.res_time, t.api_sent_at, t.vendor_request_payload, t.last_error,
+              t.status_msg, t.our_txn_id, t.vendor_txn_id,
               t.op_txn_id, t.user_req_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
               t.resend_count, t.resend_time, t.resend_by,
               t.updated_by, t.created_at, t.updated_at,
@@ -585,6 +602,7 @@ router.get('/transactions', async (req, res) => {
     return res.status(200).json({
       status: 'OK',
       total,
+      unhit_pending_count: unhitPendingCount,
       page,
       limit,
       transactions: rows.map((row) => {
@@ -848,11 +866,12 @@ router.post('/transactions/bulk-resend', async (req, res) => {
       'SELECT id, name, priority FROM vendors WHERE is_active = 1 ORDER BY priority ASC, id ASC'
     );
 
+    await ensureDispatchColumns();
     const matchedRows = await fetchTransactionsByIdentifiers(uniqueIds);
     let queuedCount = 0;
     let skippedCount = Math.max(0, uniqueIds.length - matchedRows.length);
 
-    for (const candidate of matchedRows) {
+    await dispatchBatched(matchedRows, async (candidate) => {
       const conn = await pool.getConnection();
       let queuedJob = null;
 
@@ -866,7 +885,7 @@ router.post('/transactions/bulk-resend', async (req, res) => {
         if (lockedRows.length === 0 || !BULK_ELIGIBLE_SET.has(lockedRows[0].status)) {
           await conn.rollback();
           skippedCount += 1;
-          continue;
+          return;
         }
 
         const txn = lockedRows[0];
@@ -887,6 +906,7 @@ router.post('/transactions/bulk-resend', async (req, res) => {
                resend_count = ?,
                resend_time = NOW(),
                resend_by = ?,
+               last_error = NULL,
                status_msg = CONCAT(COALESCE(status_msg, ''), ?)
            WHERE txn_id = ?`,
           [nextResendCount, resendBy, traceMsg, txn.txn_id]
@@ -944,7 +964,7 @@ router.post('/transactions/bulk-resend', async (req, res) => {
         await rechargeQueue.add('process-recharge', payload, { jobId });
         queuedCount += 1;
       }
-    }
+    });
 
     return res.status(200).json({
       status: 'OK',
@@ -982,10 +1002,10 @@ router.post('/transactions/bulk-force-fail', async (req, res) => {
     let skippedCount = Math.max(0, uniqueIds.length - matchedRows.length);
     let totalRefundAmount = 0;
 
-    for (const candidate of matchedRows) {
+    await dispatchBatched(matchedRows, async (candidate) => {
       if (!BULK_ELIGIBLE_SET.has(candidate.status)) {
         skippedCount += 1;
-        continue;
+        return;
       }
 
       const result = await finalizeTransaction(
@@ -1009,7 +1029,7 @@ router.post('/transactions/bulk-force-fail', async (req, res) => {
       } else {
         skippedCount += 1;
       }
-    }
+    });
 
     return res.status(200).json({
       status: 'OK',

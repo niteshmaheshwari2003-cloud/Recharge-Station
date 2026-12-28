@@ -17,6 +17,15 @@ const {
   completeTransactionAttempt,
 } = require('./services/routingService');
 const { startStatusCron } = require('./statusCron');
+const {
+  VENDOR_DISPATCH_CONCURRENCY,
+  VENDOR_HTTP_TIMEOUT_MS,
+  ensureDispatchColumns,
+  vendorDispatchLimiter,
+  markDispatchSent,
+  recordDispatchError,
+  saveVendorRequestPayload,
+} = require('./services/dispatchService');
 
 const VALID_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
 
@@ -70,11 +79,25 @@ function isPreSendConnectionError(err) {
 async function attemptVendorCall(vendor, payload) {
   const supplierUrl = resolveVendorUrl(vendor.api_url, '/api/supplier/recharge');
   const headers = vendor.api_key ? { 'x-api-key': vendor.api_key } : undefined;
+  const dispatchPayload = {
+    txn_id: payload.txn_id,
+    our_txn_id: payload.our_txn_id,
+    user_id: payload.user_id,
+    mobile: payload.mobile,
+    operator: payload.operator,
+    circle: payload.circle || null,
+    amount: payload.amount,
+    vendor_id: vendor.id,
+    supplier_url: supplierUrl,
+  };
 
   try {
-    const response = await axios.post(supplierUrl, payload, {
-      timeout: 15000,
-      headers,
+    const response = await vendorDispatchLimiter.run(async () => {
+      await markDispatchSent(payload.txn_id, dispatchPayload).catch(() => {});
+      return axios.post(supplierUrl, payload, {
+        timeout: VENDOR_HTTP_TIMEOUT_MS,
+        headers,
+      });
     });
     const rawStatus = String(response.data?.status || '').toUpperCase();
     const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PENDING';
@@ -110,11 +133,21 @@ async function attemptVendorCall(vendor, payload) {
   } catch (err) {
     const errCode = extractNetworkErrorCode(err);
     const errMsg = err.response?.data?.message || errCode || err.message || 'request error';
+    const detailedErr = [
+      errCode || null,
+      err.response?.status ? `HTTP ${err.response.status}` : null,
+      err.response?.data?.message || err.message || null,
+    ]
+      .filter(Boolean)
+      .join(': ');
     const routingOutcome = await recordVendorResult(vendor.id, payload.operator, false).catch(
       () => null
     );
 
     if (isPreSendConnectionError(err)) {
+      await recordDispatchError(payload.txn_id, detailedErr || errMsg, {
+        clearApiSentAt: true,
+      }).catch(() => {});
       const reasonCode = errCode || 'CONN_ERROR';
       let statusMsg = `|p${vendor.priority}-v${vendor.id}-Not hit at vendor: ${reasonCode}`;
       if (routingOutcome?.failover_triggered) {
@@ -132,6 +165,10 @@ async function attemptVendorCall(vendor, payload) {
         statusMsg,
       };
     }
+
+    await recordDispatchError(payload.txn_id, detailedErr || errMsg, {
+      clearApiSentAt: false,
+    }).catch(() => {});
 
     // Read timeout (ETIMEDOUT / ECONNABORTED) or post-send uncertainty -> stay PENDING unless vendor explicitly returned FAILED
     const errStatus = String(err.response?.data?.status || '').toUpperCase();
@@ -199,6 +236,10 @@ async function callSupplier(payload) {
   }
 
   if (plan.forcedCallbackPending) {
+    await saveVendorRequestPayload(payload.txn_id, payload).catch(() => {});
+    await recordDispatchError(payload.txn_id, plan.reason || 'forced-callback-pending', {
+      clearApiSentAt: true,
+    }).catch(() => {});
     return {
       status: 'PENDING',
       opRefId: null,
@@ -210,6 +251,10 @@ async function callSupplier(payload) {
   }
 
   if (plan.blocked || !plan.candidates || plan.candidates.length === 0) {
+    await saveVendorRequestPayload(payload.txn_id, payload).catch(() => {});
+    await recordDispatchError(payload.txn_id, plan.reason || 'no-eligible-vendor', {
+      clearApiSentAt: true,
+    }).catch(() => {});
     return {
       status: 'FAILED',
       opRefId: null,
@@ -376,9 +421,13 @@ async function processRechargeJob(job) {
 }
 
 if (require.main === module) {
+  ensureDispatchColumns().catch((err) => {
+    console.error('[Worker] Failed to ensure dispatch columns:', err.message);
+  });
+
   const worker = new Worker(RECHARGE_QUEUE_NAME, processRechargeJob, {
     connection,
-    concurrency: 50,
+    concurrency: VENDOR_DISPATCH_CONCURRENCY,
   });
 
   worker.on('completed', (job, result) => {
@@ -389,7 +438,7 @@ if (require.main === module) {
     console.error(`Job ${job?.id} failed:`, err.message);
   });
 
-  console.log('Recharge worker started with concurrency 50');
+  console.log(`Recharge worker started with concurrency ${VENDOR_DISPATCH_CONCURRENCY}`);
 
   const emitWorkerHeartbeat = () => {
     connection
@@ -397,7 +446,7 @@ if (require.main === module) {
         'service:heartbeat:worker',
         JSON.stringify({
           pid: process.pid,
-          concurrency: 50,
+          concurrency: VENDOR_DISPATCH_CONCURRENCY,
           updated_at: new Date().toISOString(),
         }),
         'EX',
