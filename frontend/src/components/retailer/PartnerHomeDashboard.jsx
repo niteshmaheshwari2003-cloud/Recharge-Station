@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../../api/client';
+import { getSocket } from '../../socket';
 import { useAutoRefresh } from '../../context/AutoRefreshContext';
 import { formatINR, getApiErrorMessage } from '../../utils/formatters';
 
@@ -139,6 +140,22 @@ export default function PartnerHomeDashboard({
       loadSummary(!refreshEvent.manual);
     }
   }, [refreshEvent, refreshKey, loadSummary]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleLiveUpdate = () => {
+      loadSummary(true);
+    };
+
+    sock.on('stock:updated', handleLiveUpdate);
+    sock.on('margin:updated', handleLiveUpdate);
+    return () => {
+      sock.off('stock:updated', handleLiveUpdate);
+      sock.off('margin:updated', handleLiveUpdate);
+    };
+  }, [loadSummary]);
 
   const d = summary || {};
 

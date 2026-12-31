@@ -4,6 +4,7 @@ const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { seedVendorOperatorMargins } = require('../services/routingService');
 const { resolveVendorUrl } = require('../services/vendorService');
+const { emitStockUpdated } = require('../services/socketService');
 
 const router = express.Router();
 
@@ -398,9 +399,12 @@ router.post('/', async (req, res) => {
       [insertResult.insertId]
     );
 
+    const formattedVendor = formatVendor(rows[0]);
+    emitStockUpdated({ action: 'vendor_created', vendor_id: formattedVendor.id }).catch(() => {});
+
     return res.status(201).json({
       status: 'OK',
-      vendor: formatVendor(rows[0]),
+      vendor: formattedVendor,
     });
   } catch (err) {
     console.error('Create vendor error:', err);
@@ -508,9 +512,12 @@ router.put('/:id', async (req, res) => {
       [vendorId]
     );
 
+    const formattedVendor = formatVendor(updatedRows[0]);
+    emitStockUpdated({ action: 'vendor_updated', vendor_id: formattedVendor.id }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      vendor: formatVendor(updatedRows[0]),
+      vendor: formattedVendor,
     });
   } catch (err) {
     console.error('Update vendor error:', err);
@@ -603,9 +610,12 @@ router.post('/:id/txn', async (req, res) => {
 
     await conn.commit();
 
+    const formattedVendor = formatVendor(updatedVendorRows[0]);
+    emitStockUpdated({ action: 'vendor_balance_updated', vendor_id: vendorId, txn_type: txnType }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      vendor: formatVendor(updatedVendorRows[0]),
+      vendor: formattedVendor,
       transaction: {
         id: insertRes.insertId,
         vendor_id: vendorId,
@@ -670,6 +680,7 @@ router.post('/:id/refresh-balance', async (req, res) => {
       [vendorId]
     );
     const formatted = formatVendor(updatedRows[0]);
+    emitStockUpdated({ action: 'vendor_balance_refreshed', vendor_id: vendorId }).catch(() => {});
 
     return res.status(200).json({
       status: 'OK',
@@ -705,6 +716,8 @@ router.delete('/:id', async (req, res) => {
         message: 'Vendor not found',
       });
     }
+
+    emitStockUpdated({ action: 'vendor_deleted', vendor_id: vendorId }).catch(() => {});
 
     return res.status(200).json({
       status: 'OK',

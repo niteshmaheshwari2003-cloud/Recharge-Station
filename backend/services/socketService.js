@@ -117,6 +117,8 @@ function attachSocketServer(httpServer) {
       socket.join('admin');
     } else {
       socket.join(`retailer:${socket.user.id}`);
+      socket.join('retailers');
+      socket.join('users');
     }
   });
 
@@ -266,11 +268,35 @@ async function emitRechargeUpdated(data = {}) {
   }
 }
 
+async function emitStockUpdated(payload = {}) {
+  const enriched = {
+    ...payload,
+    emitted_at: new Date().toISOString(),
+  };
+  await Promise.all([
+    emitToRoom('admin', 'stock:updated', enriched),
+    emitToRoom('retailers', 'stock:updated', enriched),
+  ]);
+}
+
+async function emitMarginUpdated(payload = {}) {
+  const enriched = {
+    ...payload,
+    emitted_at: new Date().toISOString(),
+  };
+  await Promise.all([
+    emitToRoom('admin', 'margin:updated', enriched),
+    emitToRoom('retailers', 'margin:updated', enriched),
+  ]);
+}
+
 module.exports = {
   attachSocketServer,
   isOriginAllowed,
   emitToRoom,
   emitAdminNavCounts,
   emitRechargeUpdated,
+  emitStockUpdated,
+  emitMarginUpdated,
   getNavCountsSnapshot,
 };

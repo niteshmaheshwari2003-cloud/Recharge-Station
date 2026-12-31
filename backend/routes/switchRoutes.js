@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { emitStockUpdated, emitMarginUpdated } = require('../services/socketService');
 const switchAdvancedRoutes = require('./switchAdvancedRoutes');
 
 const router = express.Router();
@@ -398,9 +399,23 @@ router.put('/vendor-margins', async (req, res) => {
       [vendorId, operatorCode]
     );
 
+    const formatted = formatVendorMargin(updatedRows[0]);
+    emitMarginUpdated({
+      source: 'vendor_margin',
+      vendor_id: formatted.vendor_id,
+      operator_code: formatted.operator_code,
+      vendor_margin_percent: formatted.vendor_margin_percent,
+      is_enabled: formatted.is_enabled,
+    }).catch(() => {});
+    emitStockUpdated({
+      action: 'vendor_margin_updated',
+      operator: formatted.operator_code,
+      vendor_id: formatted.vendor_id,
+    }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      vendor_margin: formatVendorMargin(updatedRows[0]),
+      vendor_margin: formatted,
     });
   } catch (err) {
     console.error('Update vendor margin error:', err);

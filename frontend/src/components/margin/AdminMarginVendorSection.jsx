@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../../api/client';
+import { getSocket } from '../../socket';
 import { formatDateTime, getApiErrorMessage } from '../../utils/formatters';
 
 export default function AdminMarginVendorSection({ onBanner }) {
@@ -28,6 +29,22 @@ export default function AdminMarginVendorSection({ onBanner }) {
 
   useEffect(() => {
     loadVendorMargins();
+  }, [loadVendorMargins]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleMarginOrStock = () => {
+      loadVendorMargins();
+    };
+
+    sock.on('margin:updated', handleMarginOrStock);
+    sock.on('stock:updated', handleMarginOrStock);
+    return () => {
+      sock.off('margin:updated', handleMarginOrStock);
+      sock.off('stock:updated', handleMarginOrStock);
+    };
   }, [loadVendorMargins]);
 
   async function handleSaveMargin(row) {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { getSocket } from '../socket';
 import { useAutoRefresh } from '../context/AutoRefreshContext';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
@@ -123,6 +124,25 @@ export default function AdminHomeDashboard({ refreshKey = 0, onNavigate, onBanne
       loadSummary(!refreshEvent.manual);
     }
   }, [refreshEvent, refreshKey, loadSummary]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleLiveUpdate = () => {
+      loadSummary(true);
+    };
+
+    sock.on('stock:updated', handleLiveUpdate);
+    sock.on('margin:updated', handleLiveUpdate);
+    sock.on('recharge:updated', handleLiveUpdate);
+
+    return () => {
+      sock.off('stock:updated', handleLiveUpdate);
+      sock.off('margin:updated', handleLiveUpdate);
+      sock.off('recharge:updated', handleLiveUpdate);
+    };
+  }, [loadSummary]);
 
   const d = summary || {};
 
@@ -383,13 +403,22 @@ export default function AdminHomeDashboard({ refreshKey = 0, onNavigate, onBanne
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden flex flex-col">
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
             <h2 className="text-sm font-bold text-slate-900">Available Stock</h2>
-            <button
-              type="button"
-              onClick={() => onNavigate?.('vendors')}
-              className="text-[11px] font-semibold text-blue-700 hover:underline"
-            >
-              Vendors →
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigate?.('stocks-live')}
+                className="text-[11px] font-semibold text-emerald-700 hover:underline"
+              >
+                Live Stock →
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('vendors')}
+                className="text-[11px] font-semibold text-blue-700 hover:underline"
+              >
+                Vendors →
+              </button>
+            </div>
           </div>
           <div className="overflow-x-auto flex-1">
             <table className="min-w-full divide-y divide-slate-200 text-xs">

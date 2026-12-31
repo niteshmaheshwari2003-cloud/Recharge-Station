@@ -10,6 +10,7 @@ const { processLateSuccessReDebit } = require('../services/reDebitService');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
 const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/aiAuditService');
 const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
+const { ensureOperatorStocksSetup } = require('../services/stockService');
 
 const router = express.Router();
 
@@ -2078,6 +2079,7 @@ router.get('/dashboard-summary', async (req, res) => {
   const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
 
   try {
+    await ensureOperatorStocksSetup().catch(() => {});
     const [
       [pendingPurRows],
       [pendingSalesRows],
@@ -2093,7 +2095,8 @@ router.get('/dashboard-summary', async (req, res) => {
       [fakeCompRows],
       [purByOpRows],
       [salesByOpRows],
-      [stockByOpRows],
+      [vendorStockByOpRows],
+      [liveStockByOpRows],
     ] = await Promise.all([
       pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE status IN ('PENDING', 'ACCEPTED')"),
       pool
@@ -2193,6 +2196,17 @@ router.get('/dashboard-summary', async (req, res) => {
            GROUP BY UPPER(TRIM(vom.operator_code))`
         )
         .catch(() => [[]]),
+      pool
+        .execute(
+          `SELECT UPPER(TRIM(operator)) AS operator,
+                  COUNT(*) AS row_count,
+                  COALESCE(AVG(margin_percent), 0) AS avg_margin_percent,
+                  COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS available_amount
+           FROM operator_stocks
+           WHERE status = 'ACTIVE'
+           GROUP BY UPPER(TRIM(operator))`
+        )
+        .catch(() => [[]]),
     ]);
 
     const todayPurchaseByOp = purByOpRows.map((r) => {
@@ -2237,20 +2251,42 @@ router.get('/dashboard-summary', async (req, res) => {
       { key: 'AIRTEL_DTH', name: 'Airtel Digital TV', aliases: ['AIRTEL_DTH', 'AIRTEL_DIGITAL_TV'] },
     ];
 
-    const stockByCode = new Map();
-    for (const row of stockByOpRows) {
+    const liveStockByCode = new Map();
+    for (const row of liveStockByOpRows) {
       const code = String(row.operator || '').trim().toUpperCase();
-      if (code) stockByCode.set(code, row);
+      if (code) liveStockByCode.set(code, row);
+    }
+
+    const vendorStockByCode = new Map();
+    for (const row of vendorStockByOpRows) {
+      const code = String(row.operator || '').trim().toUpperCase();
+      if (code) vendorStockByCode.set(code, row);
     }
 
     const availableStockByOp = STOCK_OPERATORS.map((op) => {
-      const matched = op.aliases.map((alias) => stockByCode.get(alias)).find(Boolean) || null;
+      const matchedLive = op.aliases.map((alias) => liveStockByCode.get(alias)).find(Boolean) || null;
+      const matchedVendor = op.aliases.map((alias) => vendorStockByCode.get(alias)).find(Boolean) || null;
+      const matchedCode = matchedLive?.operator || matchedVendor?.operator || op.key;
+
+      const liveAmount = matchedLive ? round2(matchedLive.available_amount) : 0;
+      const vendorAmount = matchedVendor ? round2(matchedVendor.available_amount) : 0;
+      const availableAmount = matchedLive ? liveAmount : vendorAmount;
+
+      const liveMargin = matchedLive ? round2(matchedLive.avg_margin_percent) : 0;
+      const vendorMargin = matchedVendor ? round2(matchedVendor.avg_margin_percent) : 0;
+      const avgMarginPercent =
+        matchedVendor && vendorMargin > 0 && (!matchedLive || liveMargin === 0)
+          ? vendorMargin
+          : matchedLive
+            ? liveMargin
+            : vendorMargin;
+
       return {
         key: op.key,
         operator: op.name,
-        code: matched ? matched.operator : op.key,
-        avgMarginPercent: matched ? round2(matched.avg_margin_percent) : 0,
-        availableAmount: matched ? round2(matched.available_amount) : 0,
+        code: matchedCode,
+        avgMarginPercent,
+        availableAmount,
       };
     });
     const availableStockTotal = round2(

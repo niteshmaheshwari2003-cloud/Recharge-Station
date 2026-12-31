@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { emitMarginUpdated } = require('../services/socketService');
 
 const router = express.Router();
 
@@ -62,9 +63,12 @@ router.post('/admin/margins', verifyToken, requireAdmin, async (req, res) => {
       [operatorCode]
     );
 
+    const formatted = formatMargin(rows[0]);
+    emitMarginUpdated({ source: 'operator_margin', margin: formatted }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      margin: formatMargin(rows[0]),
+      margin: formatted,
     });
   } catch (err) {
     console.error('Upsert margin error:', err);
@@ -101,9 +105,12 @@ router.put('/admin/margins/:code', verifyToken, requireAdmin, async (req, res) =
       [operatorCode]
     );
 
+    const formatted = formatMargin(rows[0]);
+    emitMarginUpdated({ source: 'operator_margin', margin: formatted }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      margin: formatMargin(rows[0]),
+      margin: formatted,
     });
   } catch (err) {
     console.error('Update margin error:', err);

@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
+const { emitStockUpdated, emitMarginUpdated } = require('../services/socketService');
 const {
   ensureOperatorStocksSetup,
   serializeStockRow,
@@ -165,9 +166,17 @@ router.post('/admin/stocks', verifyToken, requireAdmin, async (req, res) => {
     const [rows] = await pool.execute('SELECT * FROM operator_stocks WHERE id = ? LIMIT 1', [
       insertRes.insertId,
     ]);
+    const createdStock = serializeStockRow(rows[0]);
+    emitStockUpdated({ action: 'created', stock: createdStock }).catch(() => {});
+    emitMarginUpdated({
+      source: 'stock',
+      operator: createdStock.operator,
+      margin_percent: createdStock.margin_percent,
+    }).catch(() => {});
+
     return res.status(201).json({
       status: 'OK',
-      stock: serializeStockRow(rows[0]),
+      stock: createdStock,
     });
   } catch (err) {
     console.error('Admin stock create error:', err);
@@ -218,9 +227,17 @@ router.put('/admin/stocks/:id', verifyToken, requireAdmin, async (req, res) => {
     const [updatedRows] = await pool.execute('SELECT * FROM operator_stocks WHERE id = ? LIMIT 1', [
       id,
     ]);
+    const updatedStock = serializeStockRow(updatedRows[0]);
+    emitStockUpdated({ action: 'updated', stock: updatedStock }).catch(() => {});
+    emitMarginUpdated({
+      source: 'stock',
+      operator: updatedStock.operator,
+      margin_percent: updatedStock.margin_percent,
+    }).catch(() => {});
+
     return res.status(200).json({
       status: 'OK',
-      stock: serializeStockRow(updatedRows[0]),
+      stock: updatedStock,
     });
   } catch (err) {
     console.error('Admin stock update error:', err);
@@ -272,12 +289,15 @@ async function handleStockBalanceUpdate(req, res) {
     }
 
     await conn.execute('UPDATE operator_stocks SET available_stock = ? WHERE id = ?', [nextBal, id]);
-    const [updated] = await conn.execute('SELECT * FROM operator_stocks WHERE id = ? LIMIT 1', [id]);
+    const [updated] = await pool.execute('SELECT * FROM operator_stocks WHERE id = ? LIMIT 1', [id]);
     await conn.commit();
+
+    const updatedStock = serializeStockRow(updated[0]);
+    emitStockUpdated({ action: 'balance_updated', stock: updatedStock }).catch(() => {});
 
     return res.status(200).json({
       status: 'OK',
-      stock: serializeStockRow(updated[0]),
+      stock: updatedStock,
     });
   } catch (err) {
     if (conn) {
@@ -310,6 +330,7 @@ router.delete('/admin/stocks/:id', verifyToken, requireAdmin, async (req, res) =
     if (result.affectedRows === 0) {
       return res.status(404).json({ status: 'ERROR', message: 'Stock row not found' });
     }
+    emitStockUpdated({ action: 'deleted', deleted_id: id }).catch(() => {});
     return res.status(200).json({ status: 'OK', deleted_id: id });
   } catch (err) {
     console.error('Admin stock delete error:', err);

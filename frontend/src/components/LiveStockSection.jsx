@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { getSocket } from '../socket';
+import { useAutoRefresh } from '../context/AutoRefreshContext';
 import { CIRCLES, OPERATORS } from '../utils/constants';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
@@ -37,6 +39,7 @@ const CIRCLE_CHOICES = Array.from(
 );
 
 export default function LiveStockSection({ isAdmin = false, onBanner }) {
+  const { refreshEvent } = useAutoRefresh();
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [stocks, setStocks] = useState([]);
   const [summary, setSummary] = useState({
@@ -69,8 +72,8 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
   const endpoint = isAdmin ? '/admin/stocks' : '/retailer/stocks';
 
   const fetchStocks = useCallback(
-    async (activeFilters = filters) => {
-      setLoading(true);
+    async (activeFilters = filters, silent = false) => {
+      if (!silent) setLoading(true);
       try {
         const params = {};
         if (activeFilters.operator && activeFilters.operator !== 'ALL') {
@@ -97,18 +100,45 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
           });
         }
       } catch (err) {
-        onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load stock list') });
+        if (!silent) {
+          onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load stock list') });
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [endpoint, filters, onBanner]
   );
 
   useEffect(() => {
-    fetchStocks(EMPTY_FILTERS);
+    fetchStocks(EMPTY_FILTERS, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpoint]);
+
+  useEffect(() => {
+    if (refreshEvent.tick > 0) {
+      fetchStocks(filters, !refreshEvent.manual);
+    }
+  }, [refreshEvent, filters, fetchStocks]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleLiveStockOrMargin = () => {
+      fetchStocks(filters, true);
+    };
+
+    sock.on('stock:updated', handleLiveStockOrMargin);
+    sock.on('margin:updated', handleLiveStockOrMargin);
+    sock.on('recharge:updated', handleLiveStockOrMargin);
+
+    return () => {
+      sock.off('stock:updated', handleLiveStockOrMargin);
+      sock.off('margin:updated', handleLiveStockOrMargin);
+      sock.off('recharge:updated', handleLiveStockOrMargin);
+    };
+  }, [filters, fetchStocks]);
 
   function handleSearchSubmit(e) {
     e.preventDefault();
