@@ -11,6 +11,7 @@ const { checkVendorTransactionStatus } = require('../services/statusCheckService
 const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/aiAuditService');
 const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
 const { ensureOperatorStocksSetup } = require('../services/stockService');
+const { getPendingKycCount } = require('../services/kycService');
 
 const router = express.Router();
 
@@ -1756,6 +1757,7 @@ router.get('/nav-counts', async (req, res) => {
       [fundRows],
       queueCounts,
       highRiskAuditCount,
+      pendingKycCount,
     ] = await Promise.all([
       pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
       pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'ACCEPTED'"),
@@ -1771,6 +1773,7 @@ router.get('/nav-counts', async (req, res) => {
         delayed: 0,
       })),
       getOpenHighRiskCount(),
+      getPendingKycCount().catch(() => 0),
     ]);
 
     const pendingRecharges = Number(pendingTxnRows[0]?.cnt || 0);
@@ -1795,6 +1798,7 @@ router.get('/nav-counts', async (req, res) => {
       pendingWalletRequests: pendingFundRequests,
       daybookPendingCount: pendingFundRequests,
       highRiskAuditCount: Number(highRiskAuditCount || 0),
+      pendingKycCount: Number(pendingKycCount || 0),
       enableTestCallbacks: isTestCallbackAllowed(),
     });
   } catch (err) {

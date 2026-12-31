@@ -19,7 +19,7 @@ const VALID_ENTITY_TYPES = new Set([
   'Pvt Ltd',
   'Individual',
 ]);
-const VALID_KYC_STATUSES = new Set(['pending', 'submitted', 'approved', 'rejected']);
+const VALID_KYC_STATUSES = new Set(['pending', 'submitted', 'under_review', 'approved', 'rejected']);
 
 const KYC_DOCUMENT_FIELDS = {
   aadhaar_front: 'aadhaar_front_path',
@@ -388,6 +388,29 @@ async function submitPartnerKyc(userId, payload, filesByField) {
   return { ok: true, data: updated };
 }
 
+async function getPendingKycCount() {
+  await ensureKycSchema();
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS cnt
+     FROM users u
+     LEFT JOIN partner_kyc pk ON pk.user_id = u.id
+     WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL)
+       AND (
+         UPPER(COALESCE(NULLIF(TRIM(pk.status), ''), NULLIF(TRIM(u.kyc_status), ''), 'pending')) IN ('SUBMITTED', 'UNDER_REVIEW')
+         OR (
+           UPPER(COALESCE(NULLIF(TRIM(pk.status), ''), NULLIF(TRIM(u.kyc_status), ''), 'pending')) = 'PENDING'
+           AND pk.id IS NOT NULL
+           AND (
+             NULLIF(TRIM(COALESCE(pk.aadhaar_front_path, '')), '') IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(pk.aadhaar_back_path, '')), '') IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(pk.pan_card_path, '')), '') IS NOT NULL
+           )
+         )
+       )`
+  );
+  return Number(rows[0]?.cnt || 0);
+}
+
 async function listAdminKycRequests(statusFilter) {
   await ensureKycSchema();
   const normalizedStatus =
@@ -395,23 +418,33 @@ async function listAdminKycRequests(statusFilter) {
       ? statusFilter.trim().toLowerCase()
       : null;
 
-  let whereSql = "WHERE pk.status IN ('submitted', 'approved', 'rejected')";
-  const params = [];
-  if (normalizedStatus && normalizedStatus !== 'all' && VALID_KYC_STATUSES.has(normalizedStatus)) {
-    if (normalizedStatus === 'pending') {
-      whereSql = "WHERE u.role = 'RETAILER' AND COALESCE(pk.status, u.kyc_status) = 'pending'";
-    } else {
-      whereSql = 'WHERE pk.status = ?';
-      params.push(normalizedStatus);
-    }
-  }
+  const effectiveStatusExpr =
+    "LOWER(COALESCE(NULLIF(TRIM(pk.status), ''), NULLIF(TRIM(u.kyc_status), ''), 'pending'))";
+  const hasUploadedDocsExpr = `(
+    pk.id IS NOT NULL AND (
+      NULLIF(TRIM(COALESCE(pk.aadhaar_front_path, '')), '') IS NOT NULL
+      OR NULLIF(TRIM(COALESCE(pk.aadhaar_back_path, '')), '') IS NOT NULL
+      OR NULLIF(TRIM(COALESCE(pk.pan_card_path, '')), '') IS NOT NULL
+    )
+  )`;
+  const isReviewPendingExpr = `(
+    ${effectiveStatusExpr} IN ('submitted', 'under_review')
+    OR (${effectiveStatusExpr} = 'pending' AND ${hasUploadedDocsExpr})
+  )`;
 
-  const fromSql =
-    normalizedStatus === 'pending'
-      ? `FROM users u
-         LEFT JOIN partner_kyc pk ON pk.user_id = u.id`
-      : `FROM partner_kyc pk
-         LEFT JOIN users u ON u.id = pk.user_id`;
+  let whereSql = `WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL)`;
+  const params = [];
+
+  if (normalizedStatus === 'submitted' || normalizedStatus === 'under_review') {
+    whereSql += ` AND ${isReviewPendingExpr}`;
+  } else if (normalizedStatus === 'pending') {
+    whereSql += ` AND ${effectiveStatusExpr} = 'pending' AND NOT ${hasUploadedDocsExpr}`;
+  } else if (normalizedStatus && normalizedStatus !== 'all' && VALID_KYC_STATUSES.has(normalizedStatus)) {
+    whereSql += ` AND ${effectiveStatusExpr} = ?`;
+    params.push(normalizedStatus);
+  } else {
+    whereSql += ` AND (${isReviewPendingExpr} OR ${effectiveStatusExpr} IN ('approved', 'rejected'))`;
+  }
 
   const [rows] = await pool.query(
     `SELECT pk.*,
@@ -423,25 +456,31 @@ async function listAdminKycRequests(statusFilter) {
             u.company_name AS user_company_name,
             u.kyc_status AS user_kyc_status,
             u.kyc_rejection_reason AS user_rejection_reason,
+            ${effectiveStatusExpr} AS effective_status,
             r.name AS reviewed_by_name
-     ${fromSql}
+     FROM users u
+     LEFT JOIN partner_kyc pk ON pk.user_id = u.id
      LEFT JOIN users r ON r.id = pk.reviewed_by
      ${whereSql}
      ORDER BY
-       CASE COALESCE(pk.status, u.kyc_status)
-         WHEN 'submitted' THEN 1
-         WHEN 'rejected' THEN 2
-         WHEN 'approved' THEN 3
+       CASE
+         WHEN ${isReviewPendingExpr} THEN 1
+         WHEN ${effectiveStatusExpr} = 'rejected' THEN 2
+         WHEN ${effectiveStatusExpr} = 'approved' THEN 3
          ELSE 4
        END,
-       COALESCE(pk.submitted_at, pk.updated_at, pk.created_at) DESC,
-       pk.id DESC`,
+       COALESCE(pk.submitted_at, pk.updated_at, pk.created_at, u.updated_at, u.created_at) DESC,
+       COALESCE(pk.id, u.id) DESC`,
     params
   );
 
   const requests = rows.map((row) => {
     if (row.id) {
-      return formatKycRecord(row);
+      const formatted = formatKycRecord(row);
+      return {
+        ...formatted,
+        status: row.effective_status || formatted.status,
+      };
     }
     return {
       id: null,
@@ -455,7 +494,7 @@ async function listAdminKycRequests(statusFilter) {
       aadhaar_number: null,
       pan_number: null,
       gst_number: null,
-      status: row.user_kyc_status || 'pending',
+      status: row.effective_status || row.user_kyc_status || 'pending',
       rejection_reason: row.user_rejection_reason || null,
       reviewed_by: null,
       reviewed_by_name: null,
@@ -467,17 +506,13 @@ async function listAdminKycRequests(statusFilter) {
 
   const [countRows] = await pool.query(
     `SELECT
-       SUM(CASE WHEN pk.status = 'submitted' THEN 1 ELSE 0 END) AS submitted_count,
-       SUM(CASE WHEN pk.status = 'approved' THEN 1 ELSE 0 END) AS approved_count,
-       SUM(CASE WHEN pk.status = 'rejected' THEN 1 ELSE 0 END) AS rejected_count
-     FROM partner_kyc pk`
-  );
-
-  const [pendingUserRows] = await pool.query(
-    `SELECT COUNT(*) AS pending_count
+       SUM(CASE WHEN ${isReviewPendingExpr} THEN 1 ELSE 0 END) AS submitted_count,
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'approved' THEN 1 ELSE 0 END) AS approved_count,
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'rejected' THEN 1 ELSE 0 END) AS rejected_count,
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'pending' AND NOT ${hasUploadedDocsExpr} THEN 1 ELSE 0 END) AS pending_count
      FROM users u
      LEFT JOIN partner_kyc pk ON pk.user_id = u.id
-     WHERE u.role = 'RETAILER' AND pk.id IS NULL AND u.kyc_status = 'pending'`
+     WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL)`
   );
 
   return {
@@ -486,7 +521,7 @@ async function listAdminKycRequests(statusFilter) {
       submitted: Number(countRows[0]?.submitted_count || 0),
       approved: Number(countRows[0]?.approved_count || 0),
       rejected: Number(countRows[0]?.rejected_count || 0),
-      pending: Number(pendingUserRows[0]?.pending_count || 0),
+      pending: Number(countRows[0]?.pending_count || 0),
     },
   };
 }
@@ -592,6 +627,7 @@ module.exports = {
   removeUploadedFiles,
   getKycStatusForUser,
   submitPartnerKyc,
+  getPendingKycCount,
   listAdminKycRequests,
   reviewKycRequest,
   getKycDocumentForDownload,

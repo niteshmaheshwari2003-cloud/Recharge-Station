@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 const { connection } = require('../config/queue');
 const { getJwtSecret } = require('../middleware/auth');
+const { getPendingKycCount } = require('./kycService');
 
 const SOCKET_CHANNEL = 'recharge_station:socket_events';
 
@@ -158,7 +159,7 @@ async function emitToRoom(room, event, payload) {
 }
 
 async function getNavCountsSnapshot() {
-  const [[pendingTxnRows], [procRows], [compRows], [fundRows]] = await Promise.all([
+  const [[pendingTxnRows], [procRows], [compRows], [fundRows], pendingKycCount] = await Promise.all([
     pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
     pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'ACCEPTED'"),
     pool
@@ -169,6 +170,7 @@ async function getNavCountsSnapshot() {
     pool
       .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE UPPER(status) = 'PENDING'")
       .catch(() => [[{ cnt: 0 }]]),
+    getPendingKycCount().catch(() => 0),
   ]);
 
   const pendingRecharges = Number(pendingTxnRows[0]?.cnt || 0);
@@ -186,6 +188,7 @@ async function getNavCountsSnapshot() {
     pendingFundRequestsCount: pendingFundRequests,
     pendingWalletRequests: pendingFundRequests,
     daybookPendingCount: pendingFundRequests,
+    pendingKycCount: Number(pendingKycCount || 0),
     emitted_at: new Date().toISOString(),
   };
 }

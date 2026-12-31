@@ -142,6 +142,7 @@ export default function AdminDashboard() {
   const [processingCount, setProcessingCount] = useState(0);
   const [queueProcessingCount, setQueueProcessingCount] = useState(0);
   const [pendingFundCount, setPendingFundCount] = useState(0);
+  const [pendingKycCount, setPendingKycCount] = useState(0);
   const [daybookPendingCount, setDaybookPendingCount] = useState(0);
   const [highRiskAuditCount, setHighRiskAuditCount] = useState(0);
   const [inspectAuditTxnId, setInspectAuditTxnId] = useState('');
@@ -239,6 +240,7 @@ export default function AdminDashboard() {
       setPendingComplaintCount(nextComplaints);
       setQueueProcessingCount(Number(navCountsRes.data.queueProcessingCount || 0));
       setHighRiskAuditCount(Number(navCountsRes.data.highRiskAuditCount || 0));
+      setPendingKycCount(Number(navCountsRes.data.pendingKycCount || 0));
       setPendingFundCount(nextFundPending);
       setDaybookPendingCount(
         navCountsRes.data.daybookPendingCount !== undefined
@@ -278,6 +280,9 @@ export default function AdminDashboard() {
       setQueueProcessingCount(Number(data.queueProcessingCount || 0));
       if (data.highRiskAuditCount !== undefined) {
         setHighRiskAuditCount(Number(data.highRiskAuditCount || 0));
+      }
+      if (data.pendingKycCount !== undefined) {
+        setPendingKycCount(Number(data.pendingKycCount || 0));
       }
       setPendingFundCount(nextFundPending);
       setDaybookPendingCount(
@@ -347,6 +352,9 @@ export default function AdminDashboard() {
           Number(counts.openComplaints ?? counts.pendingComplaintsCount ?? 0)
         );
       }
+      if (counts.pendingKycCount !== undefined) {
+        setPendingKycCount(Number(counts.pendingKycCount || 0));
+      }
       if (
         counts.pendingFundRequests !== undefined ||
         counts.pendingFundRequestsCount !== undefined ||
@@ -372,12 +380,14 @@ export default function AdminDashboard() {
 
     sock.on('admin:nav-counts', handleNavCounts);
     sock.on('recharge:updated', handleRechargeUpdated);
+    sock.on('kyc:updated', pollNavCounts);
 
     return () => {
       sock.off('admin:nav-counts', handleNavCounts);
       sock.off('recharge:updated', handleRechargeUpdated);
+      sock.off('kyc:updated', pollNavCounts);
     };
-  }, []);
+  }, [pollNavCounts]);
 
   useEffect(() => {
     if (refreshEvent.tick > 0) {
@@ -411,11 +421,17 @@ export default function AdminDashboard() {
         id: 'reseller',
         label: 'USERs',
         icon: 'users',
+        badges: pendingKycCount > 0 ? [pendingKycCount] : [],
         items: [
           { id: 'users', label: 'Users & Wallet' },
           { id: 'resellers-manage', label: 'Add / Manage Partners' },
           { id: 'resellers-api-users', label: 'API Users' },
-          { id: 'users-kyc', label: 'KYC Requests' },
+          {
+            id: 'users-kyc',
+            label: 'KYC Requests',
+            badge: pendingKycCount,
+            alwaysShowBadge: true,
+          },
         ],
       },
       {
@@ -605,6 +621,7 @@ export default function AdminDashboard() {
       pendingComplaintCount,
       queueProcessingCount,
       pendingFundCount,
+      pendingKycCount,
       daybookPendingCount,
       highRiskAuditCount,
       handleTabChange,

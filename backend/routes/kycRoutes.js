@@ -1,7 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
-const { emitToRoom } = require('../services/socketService');
+const { emitToRoom, emitAdminNavCounts } = require('../services/socketService');
 const {
   kycUploadMiddleware,
   removeUploadedFiles,
@@ -86,6 +86,7 @@ router.post('/kyc/submit', verifyToken, runKycUpload, async (req, res) => {
       user_id: req.user.id,
       kyc_status: outcome.data?.kyc_status || 'submitted',
     }).catch(() => {});
+    emitAdminNavCounts().catch(() => {});
 
     return res.status(200).json({
       status: 'OK',
@@ -207,6 +208,7 @@ router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, async (req, res)
         kyc_status: requestedStatus,
       }).catch(() => {});
     }
+    emitAdminNavCounts().catch(() => {});
 
     return res.status(200).json({
       status: 'OK',
