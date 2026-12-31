@@ -19,10 +19,12 @@ import RetailerInvoicesReceiptsSection from '../components/retailer/RetailerInvo
 import LiveStockSection from '../components/LiveStockSection';
 import PartnerKycPage from '../components/retailer/PartnerKycPage';
 import PartnerSearchTransactionSection from '../components/retailer/PartnerSearchTransactionSection';
+import PartnerNewRechargeSection from '../components/retailer/PartnerNewRechargeSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
   recharge: '/user',
+  'new-recharge': '/user/new-recharge',
   'search-transaction': '/partner/search-transaction',
   'report-recharges': '/user/reports/recharges',
   complaints: '/user/disputes',
@@ -65,12 +67,15 @@ export default function RetailerDashboard() {
     }
     if (
       location.pathname === '/user/kyc' ||
-      location.pathname === '/user/new-recharge' ||
-      location.pathname === '/retailer/kyc' ||
-      location.pathname === '/retailer/new-recharge'
+      location.pathname === '/retailer/kyc'
     ) {
       setActiveTab('recharge');
       navigate('/user', { replace: true });
+      return;
+    }
+    if (location.pathname === '/retailer/new-recharge') {
+      setActiveTab('new-recharge');
+      navigate('/user/new-recharge', { replace: true });
       return;
     }
     const matchedTab = RETAILER_TAB_BY_PATH[location.pathname];
@@ -241,6 +246,7 @@ export default function RetailerDashboard() {
   const partnerNavGroups = useMemo(
     () => [
       { id: 'recharge', label: 'Home', icon: 'home' },
+      { id: 'new-recharge', label: 'New Recharge', icon: 'recharge' },
       { id: 'search-transaction', label: 'Search Transaction', icon: 'search' },
       {
         id: 'reports-menu',
@@ -354,6 +360,20 @@ export default function RetailerDashboard() {
         <PartnerHomeDashboard
           refreshKey={walletRefreshKey}
           summary={summaryData}
+          onNavigate={handleTabChange}
+          onBanner={setBanner}
+        />
+      )}
+
+      {activeTab === 'new-recharge' && (
+        <PartnerNewRechargeSection
+          transactions={transactions}
+          onRechargeSuccess={async () => {
+            await loadData(true);
+            setTimeout(() => {
+              loadData(true);
+            }, 2500);
+          }}
           onNavigate={handleTabChange}
           onBanner={setBanner}
         />

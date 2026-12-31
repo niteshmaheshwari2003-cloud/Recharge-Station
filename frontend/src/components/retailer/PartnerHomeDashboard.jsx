@@ -263,6 +263,31 @@ export default function PartnerHomeDashboard({
 
   return (
     <div className="w-full space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white px-5 py-3.5 border border-slate-200 shadow-sm">
+        <div>
+          <h2 className="text-sm font-bold text-slate-900">Account Overview</h2>
+          <p className="text-xs text-slate-500">
+            Live wallet balance, today&apos;s recharges, earned commission, and quick actions.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate?.('funds')}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            + Add Money
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('new-recharge')}
+            className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-800"
+          >
+            + New Recharge
+          </button>
+        </div>
+      </div>
+
       {/* 12 KPI Cards across 3 Rows */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">
         {cards.map((card) => (

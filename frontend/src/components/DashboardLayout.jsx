@@ -143,6 +143,16 @@ function NavIcon({ name }) {
           />
         </svg>
       );
+    case 'recharge':
+      return (
+        <svg className={cls} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.9}>
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M13 10V3L4 14h7v7l9-11h-7z"
+          />
+        </svg>
+      );
     default:
       return null;
   }

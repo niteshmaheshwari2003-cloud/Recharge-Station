@@ -251,6 +251,23 @@ async function callSupplier(payload) {
   }
 
   if (plan.blocked || !plan.candidates || plan.candidates.length === 0) {
+    if (!plan.blocked) {
+      const [[activeVendorRow]] = await pool
+        .execute('SELECT COUNT(*) AS cnt FROM vendors WHERE is_active = 1')
+        .catch(() => [[{ cnt: 0 }]]);
+      if (Number(activeVendorRow?.cnt || 0) === 0) {
+        await saveVendorRequestPayload(payload.txn_id, payload).catch(() => {});
+        return {
+          status: 'PENDING',
+          opRefId: null,
+          vendorId: null,
+          vendorTxnId: null,
+          opTxnId: null,
+          statusMsg: '[demo-mode: no active vendor configured, awaiting callback/admin action]',
+        };
+      }
+    }
+
     await saveVendorRequestPayload(payload.txn_id, payload).catch(() => {});
     await recordDispatchError(payload.txn_id, plan.reason || 'no-eligible-vendor', {
       clearApiSentAt: true,

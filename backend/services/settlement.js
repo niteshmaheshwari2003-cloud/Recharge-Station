@@ -278,9 +278,18 @@ async function finalizeTransaction(
       }
 
       if (operatorCode) {
+        const isDthOp = ['TATASKY', 'DISHTV', 'D2H', 'AIRTEL_DTH', 'SUN_DIRECT'].includes(
+          operatorCode
+        );
         const [marginRows] = await conn.execute(
-          'SELECT commission_percent FROM operator_margins WHERE operator_code = ? LIMIT 1',
-          [operatorCode]
+          isDthOp
+            ? `SELECT commission_percent
+               FROM operator_margins
+               WHERE operator_code IN (?, 'DTH')
+               ORDER BY CASE WHEN operator_code = ? THEN 0 ELSE 1 END
+               LIMIT 1`
+            : 'SELECT commission_percent FROM operator_margins WHERE operator_code = ? LIMIT 1',
+          isDthOp ? [operatorCode, operatorCode] : [operatorCode]
         );
         retailerCommPercent =
           marginRows.length > 0 ? Number(marginRows[0].commission_percent || 0) : 0;

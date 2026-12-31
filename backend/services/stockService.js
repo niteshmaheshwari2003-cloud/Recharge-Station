@@ -147,6 +147,61 @@ const SEED_STOCK_ROWS = [
     max_amount: 3000,
     status: 'ACTIVE',
   },
+  {
+    operator: 'TATASKY',
+    circle: 'ALL',
+    gst_mode: 'P2P',
+    type: 'Normal',
+    margin_percent: 2.5,
+    available_stock: 50000,
+    min_amount: 100,
+    max_amount: 5000,
+    status: 'ACTIVE',
+  },
+  {
+    operator: 'DISHTV',
+    circle: 'ALL',
+    gst_mode: 'P2P',
+    type: 'Normal',
+    margin_percent: 2.5,
+    available_stock: 50000,
+    min_amount: 100,
+    max_amount: 5000,
+    status: 'ACTIVE',
+  },
+  {
+    operator: 'D2H',
+    circle: 'ALL',
+    gst_mode: 'P2P',
+    type: 'Normal',
+    margin_percent: 2.5,
+    available_stock: 50000,
+    min_amount: 100,
+    max_amount: 5000,
+    status: 'ACTIVE',
+  },
+  {
+    operator: 'AIRTEL_DTH',
+    circle: 'ALL',
+    gst_mode: 'P2P',
+    type: 'Normal',
+    margin_percent: 2.5,
+    available_stock: 50000,
+    min_amount: 100,
+    max_amount: 5000,
+    status: 'ACTIVE',
+  },
+  {
+    operator: 'SUN_DIRECT',
+    circle: 'ALL',
+    gst_mode: 'P2P',
+    type: 'Normal',
+    margin_percent: 2.5,
+    available_stock: 50000,
+    min_amount: 100,
+    max_amount: 5000,
+    status: 'ACTIVE',
+  },
 ];
 
 let setupPromise = null;
@@ -222,6 +277,34 @@ async function ensureOperatorStocksSetup() {
             row.status,
           ]
         );
+      }
+    } else {
+      const dthDefaults = SEED_STOCK_ROWS.filter((r) =>
+        ['TATASKY', 'DISHTV', 'D2H', 'AIRTEL_DTH', 'SUN_DIRECT'].includes(r.operator)
+      );
+      for (const row of dthDefaults) {
+        const [existingOp] = await pool.execute(
+          'SELECT id FROM operator_stocks WHERE UPPER(operator) = ? LIMIT 1',
+          [row.operator]
+        );
+        if (existingOp.length === 0) {
+          await pool.execute(
+            `INSERT INTO operator_stocks
+               (operator, circle, gst_mode, type, margin_percent, available_stock, min_amount, max_amount, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              row.operator,
+              row.circle,
+              row.gst_mode,
+              row.type,
+              row.margin_percent,
+              row.available_stock,
+              row.min_amount,
+              row.max_amount,
+              row.status,
+            ]
+          );
+        }
       }
     }
   })().catch((err) => {

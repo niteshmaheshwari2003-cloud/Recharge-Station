@@ -1,0 +1,518 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import client from '../../api/client';
+import { getSocket, mergeTransactionSocketUpdate } from '../../socket';
+import { useAuth } from '../../context/AuthContext';
+import StatusBadge from '../StatusBadge';
+import PlanSelectorModal from './PlanSelectorModal';
+import { CIRCLES } from '../../utils/constants';
+import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
+
+const MOBILE_OPERATORS = [
+  { code: 'JIO', label: 'Jio' },
+  { code: 'AIRTEL', label: 'Airtel' },
+  { code: 'VI', label: 'Vi' },
+  { code: 'BSNL', label: 'BSNL' },
+];
+
+const DTH_OPERATORS = [
+  { code: 'TATASKY', label: 'Tata Play' },
+  { code: 'DISHTV', label: 'DishTV' },
+  { code: 'D2H', label: 'Videocon d2h' },
+  { code: 'AIRTEL_DTH', label: 'Airtel Digital TV' },
+  { code: 'SUN_DIRECT', label: 'Sun Direct' },
+];
+
+const DTH_CODES = new Set(DTH_OPERATORS.map((o) => o.code));
+
+export default function PartnerNewRechargeSection({
+  transactions = [],
+  onRechargeSuccess,
+  onBanner,
+  onNavigate,
+}) {
+  const { user, refreshUser } = useAuth();
+
+  const [serviceType, setServiceType] = useState('MOBILE');
+  const [mobile, setMobile] = useState('');
+  const [operator, setOperator] = useState('JIO');
+  const [circle, setCircle] = useState('MP & CG');
+  const [amount, setAmount] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [walletBalance, setWalletBalance] = useState(() => Number(user?.wallet_balance ?? 0));
+  const [marginsMap, setMarginsMap] = useState({});
+  const [matchedStock, setMatchedStock] = useState(null);
+  const [stockLoading, setStockLoading] = useState(false);
+  const [recentTxns, setRecentTxns] = useState(transactions.slice(0, 10));
+  const [planModalState, setPlanModalState] = useState({ open: false, mode: 'browse' });
+
+  useEffect(() => {
+    setRecentTxns(transactions.slice(0, 10));
+  }, [transactions]);
+
+  const loadWalletAndMargins = useCallback(async () => {
+    try {
+      const [walletRes, marginRes] = await Promise.all([
+        client.get('/retailer/wallet-summary'),
+        client.get('/margins'),
+      ]);
+      if (walletRes.data?.wallet_balance !== undefined) {
+        setWalletBalance(Number(walletRes.data.wallet_balance || 0));
+      }
+      const nextMap = {};
+      for (const m of marginRes.data?.margins || []) {
+        if (m.operator_code) {
+          nextMap[String(m.operator_code).toUpperCase()] = Number(m.commission_percent || 0);
+        }
+      }
+      setMarginsMap(nextMap);
+    } catch {
+      // Keep cached fallback values
+    }
+  }, []);
+
+  useEffect(() => {
+    loadWalletAndMargins();
+  }, [loadWalletAndMargins]);
+
+  const loadMatchedStock = useCallback(async (op, circ) => {
+    setStockLoading(true);
+    try {
+      const { data } = await client.get('/retailer/stocks/match', {
+        params: { operator: op, circle: circ || 'ALL' },
+      });
+      setMatchedStock(data.match || null);
+    } catch {
+      setMatchedStock(null);
+    } finally {
+      setStockLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMatchedStock(operator, serviceType === 'DTH' ? 'ALL' : circle);
+  }, [operator, circle, serviceType, loadMatchedStock]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+
+    const handleWalletOrRecharge = (payload) => {
+      if (payload?.wallet_balance !== undefined && payload?.wallet_balance !== null) {
+        setWalletBalance(Number(payload.wallet_balance));
+      }
+      if (payload?.txn_id) {
+        setRecentTxns((prev) => mergeTransactionSocketUpdate(prev, payload));
+      }
+    };
+
+    const handleLiveMargin = () => {
+      loadWalletAndMargins();
+    };
+
+    sock.on('wallet:updated', handleWalletOrRecharge);
+    sock.on('recharge:updated', handleWalletOrRecharge);
+    sock.on('margin:updated', handleLiveMargin);
+
+    return () => {
+      sock.off('wallet:updated', handleWalletOrRecharge);
+      sock.off('recharge:updated', handleWalletOrRecharge);
+      sock.off('margin:updated', handleLiveMargin);
+    };
+  }, [loadWalletAndMargins]);
+
+  function handleServiceTypeChange(nextType) {
+    setServiceType(nextType);
+    if (nextType === 'DTH') {
+      setOperator(DTH_OPERATORS[0].code);
+      setCircle('ALL');
+    } else {
+      setOperator(MOBILE_OPERATORS[0].code);
+      setCircle((prev) => (prev === 'ALL' ? 'MP & CG' : prev));
+    }
+  }
+
+  const operatorOptions = serviceType === 'DTH' ? DTH_OPERATORS : MOBILE_OPERATORS;
+
+  const numericAmount = useMemo(() => {
+    const n = Number(amount);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+  }, [amount]);
+
+  const marginPercent = useMemo(() => {
+    const upperOp = String(operator || '').toUpperCase();
+    if (marginsMap[upperOp] !== undefined) return marginsMap[upperOp];
+    if (DTH_CODES.has(upperOp) && marginsMap.DTH !== undefined) return marginsMap.DTH;
+    return 0;
+  }, [operator, marginsMap]);
+
+  const estimatedCommission = useMemo(
+    () => Math.round(numericAmount * (marginPercent / 100) * 100) / 100,
+    [numericAmount, marginPercent]
+  );
+
+  const estimatedNetDebit = useMemo(
+    () => Math.max(0, Math.round((numericAmount - estimatedCommission) * 100) / 100),
+    [numericAmount, estimatedCommission]
+  );
+
+  const insufficientBalance = numericAmount > 0 && numericAmount > walletBalance;
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (!mobile.trim() || numericAmount <= 0) return;
+
+    if (insufficientBalance) {
+      onBanner?.({
+        type: 'error',
+        text: `Insufficient wallet balance (${formatINR(walletBalance)}) for ${formatINR(numericAmount)} recharge.`,
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.post('/recharge', {
+        service_type: serviceType,
+        mobile: mobile.trim(),
+        operator,
+        circle: serviceType === 'DTH' ? 'ALL' : circle,
+        amount: numericAmount,
+      });
+
+      if (data.closing_balance !== undefined) {
+        setWalletBalance(Number(data.closing_balance));
+      }
+
+      onBanner?.({
+        type: 'success',
+        text: `Recharge submitted (${data.status || 'ACCEPTED'}): ${data.txn_id} · ${data.operator} ${data.mobile} (${formatINR(
+          data.amount
+        )}). Remaining wallet: ${formatINR(data.closing_balance ?? walletBalance)}`,
+      });
+
+      setMobile('');
+      setAmount('');
+      await Promise.all([
+        onRechargeSuccess?.(),
+        refreshUser?.(),
+        loadWalletAndMargins(),
+        loadMatchedStock(operator, serviceType === 'DTH' ? 'ALL' : circle),
+      ]);
+    } catch (err) {
+      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        {/* Left: New Recharge Form */}
+        <div className="lg:col-span-2 rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">New Recharge</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Submit a Mobile or DTH recharge using your live wallet balance.
+              </p>
+            </div>
+
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+              {[
+                { id: 'MOBILE', label: 'Mobile Recharge' },
+                { id: 'DTH', label: 'DTH Recharge' },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => handleServiceTypeChange(st.id)}
+                  className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                    serviceType === st.id
+                      ? 'bg-blue-700 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {serviceType === 'DTH'
+                    ? 'Subscriber ID / Customer Number'
+                    : 'Mobile Number'}{' '}
+                  <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  placeholder={serviceType === 'DTH' ? 'e.g., 1234567890' : 'e.g., 9876543210'}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Operator <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  value={operator}
+                  onChange={(e) => setOperator(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                >
+                  {operatorOptions.map((op) => (
+                    <option key={op.code} value={op.code}>
+                      {op.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Circle
+                </label>
+                <select
+                  value={circle}
+                  onChange={(e) => setCircle(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                >
+                  <option value="ALL">All Circles</option>
+                  {CIRCLES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Amount (₹) <span className="text-rose-600">*</span>
+                  </label>
+                  {serviceType === 'MOBILE' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPlanModalState({ open: true, mode: 'browse' })}
+                        className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
+                      >
+                        Browse Plans
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlanModalState({ open: true, mode: 'roffer' })}
+                        className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                      >
+                        R-Offer
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder={serviceType === 'DTH' ? '300' : '199'}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            </div>
+
+            {/* Live Stock & Amount Range Feedback */}
+            <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {stockLoading ? (
+                <span className="text-slate-400">Checking live operator stock...</span>
+              ) : matchedStock ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-slate-600">
+                    Available Stock ({matchedStock.operator}):{' '}
+                    <strong className="text-emerald-700">
+                      {formatINR(matchedStock.highest_slot_stock ?? matchedStock.available_stock)}
+                    </strong>
+                  </span>
+                  <span className="text-slate-600">
+                    Allowed Range:{' '}
+                    <strong className="font-mono text-slate-900">
+                      ₹{matchedStock.combined_min_amount ?? matchedStock.min_amount} – ₹
+                      {matchedStock.combined_max_amount ?? matchedStock.max_amount}
+                    </strong>
+                  </span>
+                </div>
+              ) : (
+                <span className="text-amber-700 font-medium">
+                  Standard routing active for {operator}
+                </span>
+              )}
+
+              {insufficientBalance && (
+                <span className="font-bold text-rose-600">
+                  Insufficient wallet balance ({formatINR(walletBalance)})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate?.('funds')}
+                className="text-xs font-semibold text-blue-700 hover:underline"
+              >
+                + Add Money / Fund Request
+              </button>
+
+              <button
+                type="submit"
+                disabled={submitting || insufficientBalance}
+                className="rounded-xl bg-blue-700 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {submitting ? 'Submitting Recharge...' : 'Submit Recharge'}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Right: Live Wallet & Margin / Net Debit Preview */}
+        <div className="rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-4">
+          <div className="border-b border-slate-100 pb-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              Live Wallet Balance
+            </p>
+            <p
+              className={`mt-1 text-2xl font-extrabold font-mono ${
+                walletBalance < 0 ? 'text-rose-600' : 'text-emerald-700'
+              }`}
+            >
+              {formatINR(walletBalance)}
+            </p>
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Selected Operator</span>
+              <span className="font-bold text-slate-900">
+                {operatorOptions.find((o) => o.code === operator)?.label || operator}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Margin / Commission Rate</span>
+              <span className="font-mono font-bold text-blue-700">
+                {marginPercent.toFixed(2)}%
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Recharge Amount</span>
+              <span className="font-mono font-semibold text-slate-900">
+                {formatINR(numericAmount)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Estimated Margin Earned</span>
+              <span className="font-mono font-bold text-emerald-700">
+                +{formatINR(estimatedCommission)}
+              </span>
+            </div>
+            <div className="border-t border-slate-200 pt-2.5 flex items-center justify-between text-sm">
+              <span className="font-bold text-slate-800">Effective Net Debit</span>
+              <span className="font-mono font-extrabold text-slate-900">
+                {formatINR(estimatedNetDebit)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-100 pt-3">
+            Wallet deducts the full recharge amount at submit; your{' '}
+            <strong>{marginPercent.toFixed(2)}%</strong> commission credits back automatically upon
+            SUCCESS (and full amount refunds automatically on FAILED).
+          </p>
+        </div>
+      </div>
+
+      {/* Live Recent Recharges */}
+      <div className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+          <h3 className="text-sm font-bold text-slate-900">Recent Recharges</h3>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('report-recharges')}
+            className="text-xs font-semibold text-blue-700 hover:underline"
+          >
+            Full Recharge Report →
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-xs">
+            <thead className="bg-slate-50 text-slate-600 uppercase text-[11px]">
+              <tr>
+                <th className="px-4 py-2.5 text-left font-semibold">Date/Time</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Txn ID</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Number</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Operator</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Status</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Op Ref ID</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 bg-white">
+              {recentTxns.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
+                    No recent recharges yet.
+                  </td>
+                </tr>
+              ) : (
+                recentTxns.map((row) => (
+                  <tr key={row.txn_id} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5 whitespace-nowrap text-slate-600">
+                      {formatDateTime(row.req_time || row.created_at)}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
+                      {row.txn_id}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-slate-800">{row.mobile}</td>
+                    <td className="px-4 py-2.5 font-semibold text-slate-800">{row.operator}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900">
+                      {formatINR(row.amount)}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <StatusBadge status={row.status} />
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-slate-600">
+                      {row.op_txn_id || row.op_ref_id || '-'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <PlanSelectorModal
+        open={planModalState.open}
+        initialMode={planModalState.mode}
+        operator={operator}
+        circle={circle === 'ALL' ? 'MP & CG' : circle}
+        mobile={mobile}
+        onSelectPlan={(selectedAmt) => {
+          setAmount(String(selectedAmt));
+          setPlanModalState({ open: false, mode: 'browse' });
+        }}
+        onClose={() => setPlanModalState({ open: false, mode: 'browse' })}
+      />
+    </div>
+  );
+}
