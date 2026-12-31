@@ -116,9 +116,11 @@ export default function RetailerTransactionsHubSection({
         circle,
         amount: Number(amount),
       });
+      const displayStatus =
+        !data.status || String(data.status).toUpperCase() === 'ACCEPTED' ? 'PENDING' : data.status;
       onBanner?.({
         type: 'success',
-        text: `Recharge ${data.status}: ${data.txn_id} (${data.operator} ${data.mobile} - ${formatINR(
+        text: `Recharge ${displayStatus}: ${data.txn_id} (${data.operator} ${data.mobile} - ${formatINR(
           data.amount
         )})`,
       });
@@ -365,7 +367,7 @@ export default function RetailerTransactionsHubSection({
                 Processing / Pending Recharges ({pendingTransactions.length})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Live list of all PENDING / ACCEPTED recharges awaiting operator confirmation.
+                Live list of all PENDING recharges awaiting operator confirmation.
               </p>
             </div>
             <AutoRefreshControl refreshing={refreshing} />

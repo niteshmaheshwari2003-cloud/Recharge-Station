@@ -175,7 +175,8 @@ async function handleRechargeSubmit(req, res) {
     });
 
     return res.status(202).json({
-      status: 'ACCEPTED',
+      status: 'PENDING',
+      message: 'Recharge submitted and queued for processing.',
       ...outcome,
     });
   } catch (err) {
@@ -216,25 +217,39 @@ app.get('/api/v1/transactions', verifyToken, requireKycApproved, async (req, res
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 50;
 
   try {
+    let statusWhere = '';
+    const params = [req.user.id];
+    if (statusFilter === 'PENDING') {
+      statusWhere = "AND status IN ('PENDING', 'ACCEPTED')";
+    } else if (statusFilter) {
+      statusWhere = 'AND status = ?';
+      params.push(statusFilter);
+    }
+    params.push(limit);
+
     const query = `
       SELECT id, txn_id, user_id, mobile, operator, circle, amount, status, op_ref_id,
              req_time, res_time, status_msg, our_txn_id, vendor_txn_id, op_txn_id,
              user_req_id, resend_count, resend_time, resend_by, created_at, updated_at
       FROM transactions
       WHERE user_id = ?
-      ${statusFilter ? 'AND status = ?' : ''}
+      ${statusWhere}
       ORDER BY created_at DESC
       LIMIT ?
     `;
-    const params = statusFilter ? [req.user.id, statusFilter, limit] : [req.user.id, limit];
     const [rows] = await pool.query(query, params);
+    const isAdminUser = req.user?.role === 'ADMIN';
 
     return res.status(200).json({
       status: 'OK',
-      transactions: rows.map((row) => ({
-        ...row,
-        amount: Number(row.amount),
-      })),
+      transactions: rows.map((row) => {
+        const rawStatus = String(row.status || '').toUpperCase();
+        return {
+          ...row,
+          status: !isAdminUser && rawStatus === 'ACCEPTED' ? 'PENDING' : row.status,
+          amount: Number(row.amount),
+        };
+      }),
     });
   } catch (err) {
     console.error('List user transactions error:', err);

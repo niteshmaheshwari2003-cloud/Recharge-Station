@@ -161,8 +161,10 @@ function formatRechargeRow(row) {
   const commission = round2(
     Number(row.user_comm || 0) !== 0 ? row.user_comm : row.retailer_comm_amount || 0
   );
+  const rawStatus = String(row.status || '').toUpperCase();
+  const displayStatus = rawStatus === 'ACCEPTED' ? 'PENDING' : rawStatus || row.status;
   const netDebit =
-    row.status === 'FAILED'
+    rawStatus === 'FAILED'
       ? 0
       : round2(Number(row.net_debit || 0) !== 0 ? row.net_debit : Math.max(0, amount - commission));
 
@@ -184,7 +186,7 @@ function formatRechargeRow(row) {
     closing_bal:
       row.closing_bal !== null && row.closing_bal !== undefined ? round2(row.closing_bal) : null,
     op_ref_id: row.op_txn_id || row.op_ref_id || null,
-    status: row.status,
+    status: displayStatus,
     status_msg: row.status_msg || null,
   };
 }

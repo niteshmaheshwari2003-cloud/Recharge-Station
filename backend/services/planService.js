@@ -314,9 +314,220 @@ async function fetchRofferPlans({ mobile, operator }) {
   return { ...mockResult, cached: false };
 }
 
+const planDbPool = require('../config/db');
+const planHttpClient = require('axios');
+
+const MOBILE_SERIES_PREFIX_MAP = {
+  '981': { operator: 'AIRTEL', circle: 'DELHI' },
+  '982': { operator: 'VI', circle: 'MUMBAI' },
+  '984': { operator: 'AIRTEL', circle: 'TAMIL_NADU' },
+  '987': { operator: 'JIO', circle: 'MAHARASHTRA' },
+  '941': { operator: 'BSNL', circle: 'UTTAR_PRADESH_WEST' },
+  '942': { operator: 'BSNL', circle: 'MADHYA_PRADESH' },
+  '700': { operator: 'JIO', circle: 'KOLKATA' },
+  '800': { operator: 'JIO', circle: 'RAJASTHAN' },
+  '900': { operator: 'AIRTEL', circle: 'KARNATAKA' },
+};
+
+const DEFAULT_VALID_PLAN_DENOMINATIONS = {
+  JIO: [10, 19, 29, 69, 100, 139, 149, 189, 199, 209, 239, 249, 299, 349, 399, 448, 666, 749, 859, 899, 999, 1199, 2999, 3599],
+  AIRTEL: [10, 19, 22, 33, 49, 99, 100, 121, 155, 179, 199, 219, 249, 299, 349, 379, 449, 549, 599, 859, 979, 1799, 2999, 3599],
+  VI: [10, 19, 24, 49, 99, 100, 155, 179, 189, 199, 239, 249, 299, 349, 379, 449, 579, 649, 859, 979, 1799, 2999, 3499],
+  BSNL: [10, 16, 19, 48, 97, 99, 100, 107, 147, 153, 187, 199, 228, 247, 299, 347, 397, 599, 666, 797, 997, 1499, 1999, 2399],
+};
+
+let denominationsTableReady = false;
+
+function normalizePlanOperatorKey(operator) {
+  const raw = String(operator || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  if (raw.includes('JIO')) return 'JIO';
+  if (raw.includes('AIRTEL') && (raw.includes('DTH') || raw.includes('DIGITAL'))) return 'AIRTEL_DTH';
+  if (raw.includes('AIRTEL')) return 'AIRTEL';
+  if (raw === 'VI' || raw.includes('VODAFONE') || raw.includes('IDEA')) return 'VI';
+  if (raw.includes('BSNL')) return 'BSNL';
+  return raw || 'JIO';
+}
+
+async function ensurePlanDenominationsTable() {
+  if (denominationsTableReady) return;
+  try {
+    await planDbPool.execute(`
+      CREATE TABLE IF NOT EXISTS operator_plan_denominations (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        operator VARCHAR(50) NOT NULL,
+        circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+        amount DECIMAL(10, 2) NOT NULL,
+        category VARCHAR(50) NOT NULL DEFAULT 'UNLIMITED',
+        validity VARCHAR(60) NULL,
+        description VARCHAR(255) NULL,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_op_circle_amount (operator, circle, amount)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    const [[countRow]] = await planDbPool.execute(
+      `SELECT COUNT(*) AS cnt FROM operator_plan_denominations`
+    );
+    if (Number(countRow?.cnt || 0) === 0) {
+      const seedRows = [];
+      for (const [opKey, amounts] of Object.entries(DEFAULT_VALID_PLAN_DENOMINATIONS)) {
+        for (const amt of amounts) {
+          seedRows.push([opKey, 'ALL', amt, amt <= 100 ? 'TOPUP' : 'UNLIMITED', null, `${opKey} valid plan ₹${amt}`]);
+        }
+      }
+      if (seedRows.length > 0) {
+        await planDbPool.query(
+          `INSERT IGNORE INTO operator_plan_denominations (operator, circle, amount, category, validity, description) VALUES ?`,
+          [seedRows]
+        );
+      }
+    }
+    denominationsTableReady = true;
+  } catch (err) {
+    console.warn('[PlanService] Could not initialize operator_plan_denominations:', err.message);
+  }
+}
+
+/**
+ * Placeholder service hook to detect telecom operator & circle for a 10-digit Indian mobile number.
+ * Uses PLAN_API_URL / OPERATOR_LOOKUP_API_URL when configured, otherwise falls back to a local stub.
+ */
+async function detectOperatorAndCircle(mobile) {
+  const cleanMobile = String(mobile || '').trim();
+  if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+    throw new Error('Please enter a valid 10-digit mobile number.');
+  }
+
+  const lookupUrl = (process.env.OPERATOR_LOOKUP_API_URL || '').trim();
+  const apiKey = (process.env.PLAN_API_KEY || '').trim();
+  if (lookupUrl && apiKey) {
+    try {
+      const resp = await planHttpClient.get(lookupUrl, {
+        params: { mobile: cleanMobile, apikey: apiKey },
+        timeout: 6000,
+      });
+      const payload = resp.data || {};
+      const detectedOp = payload.operator || payload.Operator || payload.op;
+      const detectedCircle = payload.circle || payload.Circle || 'ALL';
+      if (detectedOp) {
+        return {
+          mobile: cleanMobile,
+          operator: normalizePlanOperatorKey(detectedOp),
+          circle: String(detectedCircle).trim() || 'ALL',
+          ported: Boolean(payload.ported),
+          source: 'LIVE_LOOKUP',
+          detectedAt: new Date().toISOString(),
+        };
+      }
+    } catch (err) {
+      console.warn('[PlanService] Operator lookup API fallback to placeholder:', err.message);
+    }
+  }
+
+  const prefix3 = cleanMobile.slice(0, 3);
+  const matched = MOBILE_SERIES_PREFIX_MAP[prefix3];
+  const fallbackOperators = ['JIO', 'AIRTEL', 'VI', 'BSNL'];
+  const fallbackCircles = ['DELHI', 'MUMBAI', 'MAHARASHTRA', 'RAJASTHAN', 'MADHYA_PRADESH', 'GUJARAT'];
+  const digitSum = Number(cleanMobile[0]) + Number(cleanMobile[9]);
+
+  return {
+    mobile: cleanMobile,
+    operator: matched?.operator || fallbackOperators[digitSum % fallbackOperators.length],
+    circle: matched?.circle || fallbackCircles[digitSum % fallbackCircles.length],
+    ported: false,
+    source: 'PLACEHOLDER',
+    detectedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Placeholder / unified service wrapper to fetch browse plans for an operator & circle.
+ * Delegates to fetchBrowsePlans so PlanAPI / vendor credentials in .env apply automatically.
+ */
+async function fetchPlans(operator, circle = 'ALL') {
+  return fetchBrowsePlans({ operator, circle });
+}
+
+/**
+ * Validates recharge amount against configurable minimum threshold and valid plan denominations.
+ * Rejects arbitrary invalid amounts (e.g. ₹11) before any wallet deduction occurs.
+ */
+async function validateExtRechargeAmount({ operator, circle = 'ALL', amount }) {
+  const minAmount = Math.max(
+    1,
+    Number(process.env.EXT_MIN_RECHARGE_AMOUNT || process.env.MIN_RECHARGE_AMOUNT || 10)
+  );
+  const strictDenominations =
+    String(process.env.EXT_STRICT_PLAN_DENOMINATION || 'true').toLowerCase() !== 'false';
+
+  if (!Number.isFinite(amount) || amount < minAmount) {
+    return {
+      valid: false,
+      message: `Invalid recharge amount. Minimum allowed recharge amount is ₹${minAmount}.`,
+    };
+  }
+
+  if (!strictDenominations) {
+    return { valid: true, minAmount, strictDenominations: false };
+  }
+
+  const opKey = normalizePlanOperatorKey(operator);
+  const circleKey = String(circle || 'ALL').trim().toUpperCase() || 'ALL';
+  const allowedSet = new Set();
+
+  await ensurePlanDenominationsTable();
+
+  try {
+    const [rows] = await planDbPool.execute(
+      `SELECT amount
+       FROM operator_plan_denominations
+       WHERE is_active = 1
+         AND UPPER(operator) IN (?, 'ALL')
+         AND UPPER(circle) IN (?, 'ALL')`,
+      [opKey, circleKey]
+    );
+    for (const row of rows) {
+      const val = Number(row.amount);
+      if (Number.isFinite(val)) allowedSet.add(val);
+    }
+  } catch (err) {
+    console.warn('[PlanService] DB denomination lookup failed, falling back to plan list:', err.message);
+  }
+
+  try {
+    const planResult = await fetchPlans(operator, circle || 'ALL');
+    const plans = Array.isArray(planResult?.plans) ? planResult.plans : [];
+    for (const p of plans) {
+      const val = Number(p?.amount);
+      if (Number.isFinite(val)) allowedSet.add(val);
+    }
+  } catch (err) {
+    console.warn('[PlanService] fetchPlans denomination lookup skipped:', err.message);
+  }
+
+  if (allowedSet.size === 0) {
+    for (const val of DEFAULT_VALID_PLAN_DENOMINATIONS[opKey] || DEFAULT_VALID_PLAN_DENOMINATIONS.JIO) {
+      allowedSet.add(val);
+    }
+  }
+
+  if (!allowedSet.has(Number(amount))) {
+    return {
+      valid: false,
+      message: `Invalid recharge amount ₹${amount} for ${operator}. Please enter a valid plan denomination (min ₹${minAmount}).`,
+    };
+  }
+
+  return { valid: true, minAmount, strictDenominations: true };
+}
+
 module.exports = {
   BROWSE_TTL_MS,
   ROFFER_TTL_MS,
   fetchBrowsePlans,
   fetchRofferPlans,
+  fetchPlans,
+  detectOperatorAndCircle,
+  validateExtRechargeAmount,
 };

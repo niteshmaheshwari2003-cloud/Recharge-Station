@@ -185,9 +185,12 @@ export default function PartnerNewRechargeSection({
         setWalletBalance(Number(data.closing_balance));
       }
 
+      const displayStatus =
+        !data.status || String(data.status).toUpperCase() === 'ACCEPTED' ? 'PENDING' : data.status;
+
       onBanner?.({
         type: 'success',
-        text: `Recharge submitted (${data.status || 'ACCEPTED'}): ${data.txn_id} · ${data.operator} ${data.mobile} (${formatINR(
+        text: `Recharge submitted (${displayStatus}): ${data.txn_id} · ${data.operator} ${data.mobile} (${formatINR(
           data.amount
         )}). Remaining wallet: ${formatINR(data.closing_balance ?? walletBalance)}`,
       });
@@ -488,7 +491,13 @@ export default function PartnerNewRechargeSection({
                       {formatINR(row.amount)}
                     </td>
                     <td className="px-4 py-2.5">
-                      <StatusBadge status={row.status} />
+                      <StatusBadge
+                        status={
+                          String(row.status || '').toUpperCase() === 'ACCEPTED'
+                            ? 'PENDING'
+                            : row.status
+                        }
+                      />
                     </td>
                     <td className="px-4 py-2.5 font-mono text-slate-600">
                       {row.op_txn_id || row.op_ref_id || '-'}

@@ -598,3 +598,16 @@ CREATE TABLE IF NOT EXISTS routing_rules (
   INDEX idx_routing_vendor (vendor_id),
   CONSTRAINT fk_routing_rules_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS operator_plan_denominations (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  operator VARCHAR(50) NOT NULL,
+  circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+  amount DECIMAL(10, 2) NOT NULL,
+  category VARCHAR(50) NOT NULL DEFAULT 'UNLIMITED',
+  validity VARCHAR(60) NULL,
+  description VARCHAR(255) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_op_circle_amount (operator, circle, amount)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

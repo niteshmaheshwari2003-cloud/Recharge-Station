@@ -261,7 +261,11 @@ async function emitRechargeUpdated(data = {}) {
 
     const promises = [emitToRoom('admin', 'recharge:updated', payload)];
     if (userId > 0) {
-      promises.push(emitToRoom(`retailer:${userId}`, 'recharge:updated', payload));
+      const userPayload = {
+        ...payload,
+        status: String(payload.status || '').toUpperCase() === 'ACCEPTED' ? 'PENDING' : payload.status,
+      };
+      promises.push(emitToRoom(`retailer:${userId}`, 'recharge:updated', userPayload));
     }
     promises.push(emitAdminNavCounts());
 

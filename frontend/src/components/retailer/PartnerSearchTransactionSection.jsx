@@ -335,7 +335,13 @@ export default function PartnerSearchTransactionSection({
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
-                          <StatusBadge status={row.status} />
+                          <StatusBadge
+                            status={
+                              String(row.status || '').toUpperCase() === 'ACCEPTED'
+                                ? 'PENDING'
+                                : row.status
+                            }
+                          />
                           {row.is_refunded && (
                             <span className="inline-flex rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
                               Refunded
@@ -431,7 +437,13 @@ export default function PartnerSearchTransactionSection({
                 </p>
                 <h3 className="text-lg font-bold text-slate-900">Transaction Receipt</h3>
               </div>
-              <StatusBadge status={receiptTxn.status} />
+              <StatusBadge
+                status={
+                  String(receiptTxn.status || '').toUpperCase() === 'ACCEPTED'
+                    ? 'PENDING'
+                    : receiptTxn.status
+                }
+              />
             </div>
 
             <dl className="mt-4 divide-y divide-slate-100 text-xs">

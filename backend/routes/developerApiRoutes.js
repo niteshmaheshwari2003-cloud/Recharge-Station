@@ -6,6 +6,9 @@ const {
   RechargeRequestError,
   executeRechargeRequest,
 } = require('../services/rechargeService');
+const { validateExtRechargeAmount } = require('../services/planService');
+
+const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 
 const router = express.Router();
 
@@ -198,14 +201,36 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       ? req.body.client_req_id.trim().slice(0, 64)
       : null;
 
-  if (!mobile || !operator || !Number.isFinite(amount) || amount <= 0) {
+  if (!MOBILE_NUMBER_REGEX.test(mobile)) {
+    return sendApiError(res, 400, {
+      errorCode: 'INVALID_MOBILE',
+      message: 'Please enter a valid 10-digit mobile number.',
+    });
+  }
+
+  if (!operator) {
     return sendApiError(res, 400, {
       errorCode: 'INVALID_PARAMETERS',
       message: 'Valid mobile, operator, and positive amount are required.',
     });
   }
 
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return sendApiError(res, 400, {
+      errorCode: 'INVALID_AMOUNT',
+      message: 'Please enter a valid positive recharge amount.',
+    });
+  }
+
   try {
+    const amountValidation = await validateExtRechargeAmount({ operator, circle, amount });
+    if (!amountValidation.valid) {
+      return sendApiError(res, 400, {
+        errorCode: 'INVALID_AMOUNT',
+        message: amountValidation.message,
+      });
+    }
+
     const outcome = await executeRechargeRequest({
       userId: req.apiUser.id,
       isUserActive: req.apiUser.is_active,

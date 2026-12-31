@@ -325,7 +325,13 @@ export default function RetailerRechargeReportSection({ onBanner }) {
                       {txn.op_ref_id || '-'}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <StatusBadge status={txn.status} />
+                      <StatusBadge
+                        status={
+                          String(txn.status || '').toUpperCase() === 'ACCEPTED'
+                            ? 'PENDING'
+                            : txn.status
+                        }
+                      />
                     </td>
                   </tr>
                 ))}
