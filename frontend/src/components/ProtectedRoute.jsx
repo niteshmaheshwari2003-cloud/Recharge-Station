@@ -38,7 +38,7 @@ export default function ProtectedRoute({ children, allowedRole }) {
   }
 
   if (allowedRole && user.role !== allowedRole) {
-    const target = user.role === 'ADMIN' ? '/admin' : '/retailer';
+    const target = user.role === 'ADMIN' ? '/admin' : '/user';
     return <Navigate to={target} replace />;
   }
 

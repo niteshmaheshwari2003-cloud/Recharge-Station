@@ -30,7 +30,7 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/retailer'} replace />;
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/user'} replace />;
   }
 
   async function handleSubmit(e) {
@@ -52,8 +52,8 @@ export default function LoginPage() {
           result.user.role === 'ADMIN'
             ? '/admin'
             : result.user.kyc_status === 'approved'
-              ? '/retailer'
-              : '/retailer/kyc',
+              ? '/user'
+              : '/user/kyc',
           { replace: true }
         );
       }
@@ -89,8 +89,8 @@ export default function LoginPage() {
         loggedInUser.role === 'ADMIN'
           ? '/admin'
           : loggedInUser.kyc_status === 'approved'
-            ? '/retailer'
-            : '/retailer/kyc',
+            ? '/user'
+            : '/user/kyc',
         { replace: true }
       );
     } catch (err) {

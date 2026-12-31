@@ -22,19 +22,19 @@ import PartnerSearchTransactionSection from '../components/retailer/PartnerSearc
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
-  recharge: '/retailer',
+  recharge: '/user',
   'search-transaction': '/partner/search-transaction',
-  'report-recharges': '/retailer/reports/recharges',
-  complaints: '/retailer/disputes',
-  'report-commission': '/retailer/reports/commission',
-  'report-ledger': '/retailer/reports/ledger',
-  'report-daybook': '/retailer/reports/daybook',
-  funds: '/retailer/funds',
-  invoices: '/retailer/reports/invoices',
-  'stocks-live': '/retailer/stocks',
-  'api-settings': '/retailer/api-settings',
-  alerts: '/retailer/alerts',
-  security: '/retailer/security',
+  'report-recharges': '/user/reports/recharges',
+  complaints: '/user/disputes',
+  'report-commission': '/user/reports/commission',
+  'report-ledger': '/user/reports/ledger',
+  'report-daybook': '/user/reports/daybook',
+  funds: '/user/funds',
+  invoices: '/user/reports/invoices',
+  'stocks-live': '/user/stocks',
+  'api-settings': '/user/api-settings',
+  alerts: '/user/alerts',
+  security: '/user/security',
 };
 
 const RETAILER_TAB_BY_PATH = Object.fromEntries(
@@ -58,14 +58,19 @@ export default function RetailerDashboard() {
 
   useEffect(() => {
     if (!isKycApproved) {
-      if (location.pathname !== '/retailer/kyc') {
-        navigate('/retailer/kyc', { replace: true });
+      if (location.pathname !== '/user/kyc') {
+        navigate('/user/kyc', { replace: true });
       }
       return;
     }
-    if (location.pathname === '/retailer/kyc' || location.pathname === '/retailer/new-recharge') {
+    if (
+      location.pathname === '/user/kyc' ||
+      location.pathname === '/user/new-recharge' ||
+      location.pathname === '/retailer/kyc' ||
+      location.pathname === '/retailer/new-recharge'
+    ) {
       setActiveTab('recharge');
-      navigate('/retailer', { replace: true });
+      navigate('/user', { replace: true });
       return;
     }
     const matchedTab = RETAILER_TAB_BY_PATH[location.pathname];
@@ -79,8 +84,8 @@ export default function RetailerDashboard() {
     const targetPath = RETAILER_PATH_BY_TAB[nextTab];
     if (targetPath && location.pathname !== targetPath) {
       navigate(targetPath);
-    } else if (!targetPath && location.pathname !== '/retailer') {
-      navigate('/retailer');
+    } else if (!targetPath && location.pathname !== '/user') {
+      navigate('/user');
     }
   }
 

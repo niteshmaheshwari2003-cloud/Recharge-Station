@@ -15,7 +15,7 @@ export default function RegisterPage() {
   const [submitting, setSubmitting] = useState(false);
 
   if (user) {
-    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/retailer'} replace />;
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/user'} replace />;
   }
 
   async function handleSubmit(e) {
@@ -28,8 +28,8 @@ export default function RegisterPage() {
         createdUser.role === 'ADMIN'
           ? '/admin'
           : createdUser.kyc_status === 'approved'
-            ? '/retailer'
-            : '/retailer/kyc',
+            ? '/user'
+            : '/user/kyc',
         { replace: true }
       );
     } catch (err) {

@@ -84,7 +84,7 @@ export default function PartnerKycPage() {
         }
 
         if (nextStatus === 'approved') {
-          navigate('/retailer', { replace: true });
+          navigate('/user', { replace: true });
         }
       } catch (err) {
         setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to load KYC status') });

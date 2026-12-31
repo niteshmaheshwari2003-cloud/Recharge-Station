@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AutoRefreshProvider } from './context/AutoRefreshContext';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -17,7 +17,14 @@ function RootRedirect() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/retailer'} replace />;
+  return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/user'} replace />;
+}
+
+function RetailerLegacyRedirect() {
+  const location = useLocation();
+  const suffix = location.pathname.replace(/^\/retailer(?=\/|$)/i, '');
+  const target = `/user${suffix}${location.search || ''}${location.hash || ''}`;
+  return <Navigate to={target || '/user'} replace />;
 }
 
 export default function App() {
@@ -38,13 +45,14 @@ export default function App() {
               }
             />
             <Route
-              path="/retailer/*"
+              path="/user/*"
               element={
                 <ProtectedRoute allowedRole="RETAILER">
                   <RetailerDashboard />
                 </ProtectedRoute>
               }
             />
+            <Route path="/retailer/*" element={<RetailerLegacyRedirect />} />
             <Route
               path="/partner/*"
               element={
