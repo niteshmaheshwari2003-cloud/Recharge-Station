@@ -36,29 +36,29 @@ export default function AdminRechargeReportSection({
   onBanner,
 }) {
   const { refreshEvent } = useAutoRefresh();
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const resolvedInitial = useMemo(
-    () => ({
+
+  // 1. All useState declarations at top
+  const [showFilters, setShowFilters] = useState(true);
+  const [draftFilters, setDraftFilters] = useState(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
       ...INITIAL_FILTERS,
       status: presetStatus || 'ALL',
-      date_from: presetToday ? todayStr : '',
-      date_to: presetToday ? todayStr : '',
-    }),
-    [presetStatus, presetToday, todayStr]
-  );
-
-  const [showFilters, setShowFilters] = useState(true);
-  const [draftFilters, setDraftFilters] = useState(resolvedInitial);
-  const [appliedFilters, setAppliedFilters] = useState(resolvedInitial);
+      date_from: presetToday ? today : '',
+      date_to: presetToday ? today : '',
+    };
+  });
+  const [appliedFilters, setAppliedFilters] = useState(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      ...INITIAL_FILTERS,
+      status: presetStatus || 'ALL',
+      date_from: presetToday ? today : '',
+      date_to: presetToday ? today : '',
+    };
+  });
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(25);
-
-  useEffect(() => {
-    setDraftFilters(resolvedInitial);
-    setAppliedFilters(resolvedInitial);
-    setPage(1);
-  }, [resolvedInitial]);
-
   const [transactions, setTransactions] = useState([]);
   const [total, setTotal] = useState(0);
   const [unhitPendingCount, setUnhitPendingCount] = useState(0);
@@ -72,7 +72,17 @@ export default function AdminRechargeReportSection({
   const [manualTarget, setManualTarget] = useState(null);
   const [traceTarget, setTraceTarget] = useState(null);
 
-  const buildQueryParams = useCallback((filters, currentPage, currentLimit) => {
+  // 2. Helper constants and derived variables
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isLiveReportTab =
+    title === 'Live RechargeReport' || presetStatus === 'PENDING' || presetStatus === 'ACCEPTED';
+  const allSelected =
+    transactions.length > 0 && transactions.every((txn) => Boolean(selectedIds[txn.txn_id]));
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const startEntry = total === 0 ? 0 : (page - 1) * limit + 1;
+  const endEntry = Math.min(total, page * limit);
+
+  function buildQueryParams(filters, currentPage, currentLimit) {
     const params = { page: currentPage, limit: currentLimit };
     if (filters.mobile.trim()) params.mobile = filters.mobile.trim();
     if (filters.date_from) params.date_from = filters.date_from;
@@ -86,7 +96,47 @@ export default function AdminRechargeReportSection({
     if (filters.vendor_id) params.vendor_id = filters.vendor_id;
     if (filters.unhit_only) params.unhit_only = '1';
     return params;
-  }, []);
+  }
+
+  // 3. useMemo & useCallback hooks below the declarations they reference
+  const resolvedInitial = useMemo(
+    () => ({
+      ...INITIAL_FILTERS,
+      status: presetStatus || 'ALL',
+      date_from: presetToday ? todayStr : '',
+      date_to: presetToday ? todayStr : '',
+    }),
+    [presetStatus, presetToday, todayStr]
+  );
+
+  const selectedTxns = useMemo(
+    () => transactions.filter((txn) => Boolean(selectedIds[txn.txn_id])),
+    [transactions, selectedIds]
+  );
+
+  const isBulkActionView =
+    presetStatus === 'PENDING' || presetStatus === 'ACCEPTED' || selectedTxns.length > 0;
+
+  const visibleUnhitTxns = useMemo(
+    () =>
+      transactions.filter(
+        (t) => (t.status === 'PENDING' || t.status === 'ACCEPTED') && !t.api_sent_at
+      ),
+    [transactions]
+  );
+
+  const hasPendingRows = useMemo(
+    () => transactions.some((t) => t.status === 'PENDING' || t.status === 'ACCEPTED'),
+    [transactions]
+  );
+
+  const pageNumbers = useMemo(() => {
+    const pages = [];
+    for (let i = 1; i <= totalPages; i += 1) {
+      pages.push(i);
+    }
+    return pages;
+  }, [totalPages]);
 
   const fetchReport = useCallback(
     async (silent = false) => {
@@ -107,8 +157,28 @@ export default function AdminRechargeReportSection({
         if (!silent) setLoading(false);
       }
     },
-    [appliedFilters, page, limit, buildQueryParams, onBanner]
+    [appliedFilters, page, limit, onBanner]
   );
+
+  const fetchSilent = useCallback(() => fetchReport(true), [fetchReport]);
+
+  const {
+    livePollingEnabled,
+    setLivePollingEnabled,
+    isActivelyPolling,
+  } = useSilentTransactionPolling({
+    fetchSilent,
+    hasPendingRows,
+    alwaysPoll: isLiveReportTab,
+    intervalMs: 10000,
+  });
+
+  // 4. All useEffect hooks below declarations & callbacks
+  useEffect(() => {
+    setDraftFilters(resolvedInitial);
+    setAppliedFilters(resolvedInitial);
+    setPage(1);
+  }, [resolvedInitial]);
 
   useEffect(() => {
     let active = true;
@@ -134,27 +204,6 @@ export default function AdminRechargeReportSection({
       fetchReport(!refreshEvent.manual);
     }
   }, [refreshEvent, fetchReport]);
-
-  const hasPendingRows = useMemo(
-    () => transactions.some((t) => t.status === 'PENDING' || t.status === 'ACCEPTED'),
-    [transactions]
-  );
-
-  const isLiveReportTab =
-    title === 'Live RechargeReport' || presetStatus === 'PENDING' || presetStatus === 'ACCEPTED';
-
-  const fetchSilent = useCallback(() => fetchReport(true), [fetchReport]);
-
-  const {
-    livePollingEnabled,
-    setLivePollingEnabled,
-    isActivelyPolling,
-  } = useSilentTransactionPolling({
-    fetchSilent,
-    hasPendingRows,
-    alwaysPoll: isLiveReportTab,
-    intervalMs: 10000,
-  });
 
   useEffect(() => {
     const sock = getSocket();
@@ -248,17 +297,6 @@ export default function AdminRechargeReportSection({
     }
   }
 
-  const isBulkActionView =
-    presetStatus === 'PENDING' || presetStatus === 'ACCEPTED' || selectedTxns.length > 0;
-
-  const visibleUnhitTxns = useMemo(
-    () =>
-      transactions.filter(
-        (t) => (t.status === 'PENDING' || t.status === 'ACCEPTED') && !t.api_sent_at
-      ),
-    [transactions]
-  );
-
   function handleSelectAllUnhit() {
     if (visibleUnhitTxns.length === 0) return;
     const next = { ...selectedIds };
@@ -275,14 +313,6 @@ export default function AdminRechargeReportSection({
     setPage(1);
   }
 
-  const selectedTxns = useMemo(
-    () => transactions.filter((txn) => Boolean(selectedIds[txn.txn_id])),
-    [transactions, selectedIds]
-  );
-
-  const allSelected =
-    transactions.length > 0 && transactions.every((txn) => Boolean(selectedIds[txn.txn_id]));
-
   function toggleSelectAll() {
     if (allSelected) {
       setSelectedIds({});
@@ -294,18 +324,6 @@ export default function AdminRechargeReportSection({
     }
     setSelectedIds(next);
   }
-
-  const totalPages = Math.max(1, Math.ceil(total / limit));
-  const startEntry = total === 0 ? 0 : (page - 1) * limit + 1;
-  const endEntry = Math.min(total, page * limit);
-
-  const pageNumbers = useMemo(() => {
-    const pages = [];
-    for (let i = 1; i <= totalPages; i += 1) {
-      pages.push(i);
-    }
-    return pages;
-  }, [totalPages]);
 
   return (
     <div className="space-y-4">

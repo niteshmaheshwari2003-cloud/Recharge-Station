@@ -60,6 +60,7 @@ import RetailerApiDocsSection from '../components/RetailerApiDocsSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const SETTING_PATH_BY_TAB = {
+  'purchase-recharge-report': '/admin/reports/recharges',
   'common-route-setting': '/admin/common-route-setting',
   'users-kyc': '/admin/users/kyc',
   'purchase-complaints': '/admin/reports/complaints',
@@ -122,28 +123,10 @@ export default function AdminDashboard() {
   const { refreshEvent } = useAutoRefresh();
   const location = useLocation();
   const navigate = useNavigate();
+
+  // 1. All useState declarations at top
   const [activeTab, setActiveTab] = useState(
     () => SETTING_TAB_BY_PATH[location.pathname] || 'overview'
-  );
-
-  useEffect(() => {
-    const matchedTab = SETTING_TAB_BY_PATH[location.pathname];
-    if (matchedTab) {
-      setActiveTab(matchedTab);
-    }
-  }, [location.pathname]);
-
-  const handleTabChange = useCallback(
-    (nextTab) => {
-      setActiveTab(nextTab);
-      const targetPath = SETTING_PATH_BY_TAB[nextTab];
-      if (targetPath) {
-        if (location.pathname !== targetPath) navigate(targetPath);
-      } else if (location.pathname !== '/admin') {
-        navigate('/admin');
-      }
-    },
-    [location.pathname, navigate]
   );
   const [users, setUsers] = useState([]);
   const [transactions, setTransactions] = useState([]);
@@ -182,14 +165,27 @@ export default function AdminDashboard() {
   const [vendorSaving, setVendorSaving] = useState(false);
 
   // Invoice generation form state
-  const currentMonth = new Date().toISOString().slice(0, 7);
   const [invoiceUserId, setInvoiceUserId] = useState('');
-  const [invoiceMonth, setInvoiceMonth] = useState(currentMonth);
+  const [invoiceMonth, setInvoiceMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [generatingInvoice, setGeneratingInvoice] = useState(false);
 
   // Quick Add Retailer state
   const [newRetailer, setNewRetailer] = useState({ name: '', email: '', password: '' });
   const [creatingRetailer, setCreatingRetailer] = useState(false);
+
+  // 2. Callbacks & memoized helpers below declarations they reference
+  const handleTabChange = useCallback(
+    (nextTab) => {
+      setActiveTab(nextTab);
+      const targetPath = SETTING_PATH_BY_TAB[nextTab];
+      if (targetPath) {
+        if (location.pathname !== targetPath) navigate(targetPath);
+      } else if (location.pathname !== '/admin') {
+        navigate('/admin');
+      }
+    },
+    [location.pathname, navigate]
+  );
 
   const loadAll = useCallback(async (isRefresh = false, bumpWallet = true) => {
     if (isRefresh) setRefreshing(true);
@@ -261,10 +257,6 @@ export default function AdminDashboard() {
     }
   }, []);
 
-  useEffect(() => {
-    loadAll(false, false);
-  }, [loadAll]);
-
   const pollNavCounts = useCallback(async () => {
     try {
       const { data } = await client.get('/admin/nav-counts');
@@ -297,6 +289,18 @@ export default function AdminDashboard() {
       // Ignore silent polling errors
     }
   }, []);
+
+  // 3. All useEffect hooks below declarations & callbacks
+  useEffect(() => {
+    const matchedTab = SETTING_TAB_BY_PATH[location.pathname];
+    if (matchedTab) {
+      setActiveTab(matchedTab);
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    loadAll(false, false);
+  }, [loadAll]);
 
   useEffect(() => {
     const handleRefreshCounts = () => {
