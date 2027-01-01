@@ -71,11 +71,18 @@ export default function AdminRechargeReportSection({
   const [expandedMsgIds, setExpandedMsgIds] = useState({});
   const [manualTarget, setManualTarget] = useState(null);
   const [traceTarget, setTraceTarget] = useState(null);
+  const [quickResolveTarget, setQuickResolveTarget] = useState(null);
+  const [quickOpRef, setQuickOpRef] = useState('');
+  const [quickRemark, setQuickRemark] = useState('');
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
 
   // 2. Helper constants and derived variables
   const todayStr = new Date().toISOString().slice(0, 10);
   const isLiveReportTab =
-    title === 'Live RechargeReport' || presetStatus === 'PENDING' || presetStatus === 'ACCEPTED';
+    title === 'Live RechargeReport' ||
+    presetStatus === 'PROCESSING' ||
+    presetStatus === 'PENDING' ||
+    presetStatus === 'ACCEPTED';
   const allSelected =
     transactions.length > 0 && transactions.every((txn) => Boolean(selectedIds[txn.txn_id]));
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -115,18 +122,26 @@ export default function AdminRechargeReportSection({
   );
 
   const isBulkActionView =
-    presetStatus === 'PENDING' || presetStatus === 'ACCEPTED' || selectedTxns.length > 0;
+    presetStatus === 'PROCESSING' ||
+    presetStatus === 'PENDING' ||
+    presetStatus === 'ACCEPTED' ||
+    selectedTxns.length > 0;
 
   const visibleUnhitTxns = useMemo(
     () =>
       transactions.filter(
-        (t) => (t.status === 'PENDING' || t.status === 'ACCEPTED') && !t.api_sent_at
+        (t) =>
+          (t.status === 'PROCESSING' || t.status === 'PENDING' || t.status === 'ACCEPTED') &&
+          !t.api_sent_at
       ),
     [transactions]
   );
 
   const hasPendingRows = useMemo(
-    () => transactions.some((t) => t.status === 'PENDING' || t.status === 'ACCEPTED'),
+    () =>
+      transactions.some(
+        (t) => t.status === 'PROCESSING' || t.status === 'PENDING' || t.status === 'ACCEPTED'
+      ),
     [transactions]
   );
 
@@ -297,6 +312,56 @@ export default function AdminRechargeReportSection({
     }
   }
 
+  function openQuickResolve(txn, mode) {
+    setQuickResolveTarget({ txn, mode });
+    setQuickOpRef(txn.op_txn_id || txn.op_ref_id || '');
+    setQuickRemark('');
+  }
+
+  async function handleQuickResolveSubmit(e) {
+    e.preventDefault();
+    if (!quickResolveTarget) return;
+    const { txn, mode } = quickResolveTarget;
+    const identifier = txn.id || txn.txn_id;
+    setQuickSubmitting(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      if (mode === 'SUCCESS') {
+        const { data } = await client.post(`/admin/transactions/${identifier}/mark-success`, {
+          op_ref_id: quickOpRef.trim() || undefined,
+          remark: quickRemark.trim() || undefined,
+        });
+        onBanner?.({
+          type: 'success',
+          text: `Marked ${txn.txn_id} as SUCCESS${
+            quickOpRef.trim() ? ` (OP Ref: ${quickOpRef.trim()})` : ''
+          }.${data.commission_credited ? ` Commission locked.` : ''}`,
+        });
+      } else {
+        await client.post(`/admin/transactions/${identifier}/refund`, {
+          remark: quickRemark.trim() || undefined,
+        });
+        onBanner?.({
+          type: 'success',
+          text: `Refunded ${formatINR(txn.amount)} to ${txn.user_name || 'partner'} and marked ${
+            txn.txn_id
+          } as FAILED.`,
+        });
+      }
+      setQuickResolveTarget(null);
+      await fetchReport();
+      onDataUpdated?.();
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, `Failed to ${mode === 'SUCCESS' ? 'mark SUCCESS' : 'refund'} transaction`),
+      });
+      await fetchReport();
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
   function handleSelectAllUnhit() {
     if (visibleUnhitTxns.length === 0) return;
     const next = { ...selectedIds };
@@ -330,7 +395,7 @@ export default function AdminRechargeReportSection({
       <div className="rounded-xl bg-white px-5 py-3.5 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="text-sm font-bold text-slate-900">{title || 'Recharge Report'}</div>
-          {(presetStatus === 'PENDING' || unhitPendingCount > 0) && (
+          {(presetStatus === 'PROCESSING' || presetStatus === 'PENDING' || unhitPendingCount > 0) && (
             <button
               type="button"
               onClick={handleToggleUnhitOnly}
@@ -466,6 +531,7 @@ export default function AdminRechargeReportSection({
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
               >
                 <option value="ALL">All</option>
+                <option value="PROCESSING">PROCESSING</option>
                 <option value="SUCCESS">SUCCESS</option>
                 <option value="PENDING">PENDING</option>
                 <option value="FAILED">FAILED</option>
@@ -645,8 +711,12 @@ export default function AdminRechargeReportSection({
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {transactions.map((txn) => {
-                  const canResend = txn.status === 'PENDING' || txn.status === 'ACCEPTED';
-                  const isUnhitPending = canResend && !txn.api_sent_at;
+                  const canResolve =
+                    txn.status === 'PROCESSING' ||
+                    txn.status === 'PENDING' ||
+                    txn.status === 'ACCEPTED';
+                  const canResend = canResolve;
+                  const isUnhitPending = canResolve && !txn.api_sent_at;
                   const msgExpanded = Boolean(expandedMsgIds[txn.txn_id]);
                   return (
                     <tr
@@ -753,6 +823,28 @@ export default function AdminRechargeReportSection({
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
+                          {canResolve && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={quickSubmitting}
+                                onClick={() => openQuickResolve(txn, 'SUCCESS')}
+                                title="Mark SUCCESS (optional OP Ref ID) and lock commission/profit"
+                                className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                              >
+                                Success
+                              </button>
+                              <button
+                                type="button"
+                                disabled={quickSubmitting}
+                                onClick={() => openQuickResolve(txn, 'REFUND')}
+                                title="Mark FAILED and atomically refund exact amount to user wallet"
+                                className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                              >
+                                Refund
+                              </button>
+                            </>
+                          )}
                           {testCallbacksEnabled && txn.status === 'PENDING' && (
                             <>
                               <button
@@ -760,22 +852,22 @@ export default function AdminRechargeReportSection({
                                 disabled={Boolean(simulatingKey)}
                                 onClick={() => handleSimulateCallback(txn, 'SUCCESS')}
                                 title="Sandbox: Simulate SUCCESS callback"
-                                className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                                className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
                               >
                                 {simulatingKey === `${txn.txn_id}:SUCCESS`
                                   ? '...'
-                                  : 'Simulate Success'}
+                                  : 'Sim OK'}
                               </button>
                               <button
                                 type="button"
                                 disabled={Boolean(simulatingKey)}
                                 onClick={() => handleSimulateCallback(txn, 'FAILED')}
                                 title="Sandbox: Simulate FAILED callback & refund wallet"
-                                className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                                className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
                               >
                                 {simulatingKey === `${txn.txn_id}:FAILED`
                                   ? '...'
-                                  : 'Simulate Failed & Refund'}
+                                  : 'Sim Fail'}
                               </button>
                             </>
                           )}
@@ -786,7 +878,7 @@ export default function AdminRechargeReportSection({
                             title={
                               canResend
                                 ? 'Resend to vendor queue'
-                                : 'Only PENDING/ACCEPTED transactions can be resent'
+                                : 'Only PROCESSING, PENDING, or ACCEPTED transactions can be resent'
                             }
                             className="rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                           >
@@ -925,6 +1017,99 @@ export default function AdminRechargeReportSection({
       />
 
       <TransactionTraceModal target={traceTarget} onClose={() => setTraceTarget(null)} />
+
+      {quickResolveTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {quickResolveTarget.mode === 'SUCCESS'
+                    ? 'Mark Transaction SUCCESS'
+                    : 'Refund & Mark FAILED'}
+                </h3>
+                <p className="mt-0.5 text-xs font-mono text-slate-500">
+                  {quickResolveTarget.txn.txn_id} · {quickResolveTarget.txn.mobile} ·{' '}
+                  {quickResolveTarget.txn.operator} · {formatINR(quickResolveTarget.txn.amount)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickResolveTarget(null)}
+                className="rounded-lg px-2 py-1 text-xs font-bold text-slate-500 hover:bg-slate-100"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickResolveSubmit} className="mt-4 space-y-3">
+              {quickResolveTarget.mode === 'SUCCESS' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    OP Ref ID (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={quickOpRef}
+                    onChange={(e) => setQuickOpRef(e.target.value)}
+                    placeholder="e.g., OP123456789 (optional)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                  This will mark the transaction <strong>FAILED</strong> and atomically refund{' '}
+                  <strong>{formatINR(quickResolveTarget.txn.amount)}</strong> back to{' '}
+                  <strong>{quickResolveTarget.txn.user_name || 'the user'}</strong>&apos;s wallet
+                  with a ledger entry.
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Remark (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={quickRemark}
+                  onChange={(e) => setQuickRemark(e.target.value)}
+                  placeholder={
+                    quickResolveTarget.mode === 'SUCCESS'
+                      ? 'Optional confirmation note'
+                      : 'Optional refund reason'
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickResolveTarget(null)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickSubmitting}
+                  className={`rounded-lg px-4 py-2 text-xs font-bold text-white disabled:opacity-50 ${
+                    quickResolveTarget.mode === 'SUCCESS'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  {quickSubmitting
+                    ? 'Processing...'
+                    : quickResolveTarget.mode === 'SUCCESS'
+                    ? 'Confirm Success'
+                    : 'Confirm Refund'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

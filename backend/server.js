@@ -210,8 +210,8 @@ async function handleRechargeSubmit(req, res) {
     });
 
     return res.status(202).json({
-      status: 'PENDING',
-      message: 'Recharge submitted and queued for processing.',
+      status: outcome.status || 'PROCESSING',
+      message: 'Recharge submitted for processing.',
       ...outcome,
     });
   } catch (err) {

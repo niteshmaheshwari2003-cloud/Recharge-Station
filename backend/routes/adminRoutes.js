@@ -15,7 +15,7 @@ const { getPendingKycCount } = require('../services/kycService');
 
 const router = express.Router();
 
-const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED']);
+const VALID_TXN_STATUSES = new Set(['ACCEPTED', 'PROCESSING', 'PENDING', 'SUCCESS', 'FAILED']);
 
 function isTestCallbackAllowed() {
   if (process.env.ENABLE_TEST_CALLBACKS === 'true') return true;
@@ -184,7 +184,7 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
     });
   }
 
-  if ((action === 'FORCE_SUCCESS' || action === 'LATE_SUCCESS_REDEBIT') && !opTxnId) {
+  if (action === 'LATE_SUCCESS_REDEBIT' && !opTxnId) {
     return res.status(400).json({
       status: 'ERROR',
       message: `op_txn_id is required for ${action}`,
@@ -305,8 +305,8 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
 
     const allowedStatuses =
       action === 'FORCE_FAIL_REFUND'
-        ? ['PENDING', 'ACCEPTED', 'SUCCESS']
-        : ['PENDING', 'ACCEPTED'];
+        ? ['PROCESSING', 'PENDING', 'ACCEPTED', 'SUCCESS']
+        : ['PROCESSING', 'PENDING', 'ACCEPTED'];
 
     if (!allowedStatuses.includes(txn.status)) {
       return res.status(409).json({
@@ -359,6 +359,196 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
   }
 });
 
+/**
+ * Direct Quick Action: Mark PROCESSING/PENDING/ACCEPTED recharge as SUCCESS.
+ * Protected against double-success via DB transaction + FOR UPDATE + WHERE status IN ('PROCESSING', 'PENDING', 'ACCEPTED').
+ */
+router.post('/transactions/:id/mark-success', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const rawOpRef =
+    typeof req.body?.op_ref_id === 'string' && req.body.op_ref_id.trim() !== ''
+      ? req.body.op_ref_id.trim().slice(0, 64)
+      : typeof req.body?.op_txn_id === 'string' && req.body.op_txn_id.trim() !== ''
+      ? req.body.op_txn_id.trim().slice(0, 64)
+      : null;
+  const remark =
+    typeof req.body?.remark === 'string' && req.body.remark.trim() !== ''
+      ? req.body.remark.trim().slice(0, 255)
+      : null;
+
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = /^\d+$/.test(rawIdentifier) && Number.isInteger(numericId) && numericId > 0;
+  const adminName = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE txn_id = ? OR our_txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier, rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const allowed = ['PROCESSING', 'PENDING', 'ACCEPTED'];
+    if (!allowed.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${txn.status}; cannot mark SUCCESS again.`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      'SUCCESS',
+      rawOpRef,
+      allowed,
+      txn.vendor_id ?? null,
+      {
+        setResTime: true,
+        updatedBy: adminName,
+        opTxnId: rawOpRef,
+        statusMsg: `|admin-mark-success-by=${adminName}${rawOpRef ? ` ref=${rawOpRef}` : ''}${
+          remark ? ` (${remark})` : ''
+        }`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: remark,
+      }
+    );
+
+    if (!result.updated || result.skipped) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already finalized (${result.status}).`,
+      });
+    }
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      message: `Transaction ${txn.txn_id} marked SUCCESS`,
+      commission_credited: result.commission_credited || 0,
+      resolved_complaints: result.resolved_complaints || 0,
+      transaction: updatedRows[0]
+        ? {
+            ...updatedRows[0],
+            amount: Number(updatedRows[0].amount),
+            resend_count: Number(updatedRows[0].resend_count || 0),
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Admin mark-success error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+/**
+ * Direct Quick Action: Mark PROCESSING/PENDING/ACCEPTED recharge as FAILED & atomically refund user wallet.
+ * Protected against double-refund via DB transaction + FOR UPDATE + WHERE status IN ('PROCESSING', 'PENDING', 'ACCEPTED').
+ */
+router.post('/transactions/:id/refund', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const remark =
+    typeof req.body?.remark === 'string' && req.body.remark.trim() !== ''
+      ? req.body.remark.trim().slice(0, 255)
+      : null;
+
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = /^\d+$/.test(rawIdentifier) && Number.isInteger(numericId) && numericId > 0;
+  const adminName = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE txn_id = ? OR our_txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier, rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const allowed = ['PROCESSING', 'PENDING', 'ACCEPTED'];
+    if (!allowed.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${txn.status}; duplicate refund blocked.`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      'FAILED',
+      null,
+      allowed,
+      txn.vendor_id ?? null,
+      {
+        setResTime: true,
+        updatedBy: adminName,
+        statusMsg: `|admin-refund-by=${adminName}${remark ? ` (${remark})` : ''}`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: remark || `Refunded by ${adminName}`,
+      }
+    );
+
+    if (!result.updated || result.skipped) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${result.status}; duplicate refund blocked.`,
+      });
+    }
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, u.wallet_balance AS user_wallet_balance, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      refunded: Boolean(result.refunded),
+      message: `Transaction ${txn.txn_id} marked FAILED and refunded`,
+      resolved_complaints: result.resolved_complaints || 0,
+      user_wallet_balance: updatedRows[0] ? Number(updatedRows[0].user_wallet_balance) : null,
+      transaction: updatedRows[0]
+        ? {
+            ...updatedRows[0],
+            amount: Number(updatedRows[0].amount),
+            resend_count: Number(updatedRows[0].resend_count || 0),
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Admin refund transaction error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function buildTransactionsFilter(query) {
@@ -371,10 +561,14 @@ function buildTransactionsFilter(query) {
       : null;
   if (statusFilter && statusFilter !== 'ALL') {
     if (!VALID_TXN_STATUSES.has(statusFilter)) {
-      return { error: 'Invalid status filter; expected ACCEPTED, PENDING, SUCCESS, or FAILED' };
+      return { error: 'Invalid status filter; expected PROCESSING, ACCEPTED, PENDING, SUCCESS, or FAILED' };
     }
-    conditions.push('t.status = ?');
-    params.push(statusFilter);
+    if (statusFilter === 'PROCESSING') {
+      conditions.push("t.status IN ('PROCESSING', 'ACCEPTED')");
+    } else {
+      conditions.push('t.status = ?');
+      params.push(statusFilter);
+    }
   }
 
   const mobile = typeof query.mobile === 'string' ? query.mobile.trim() : '';
@@ -568,7 +762,7 @@ router.get('/transactions', async (req, res) => {
       pool.query(
         `SELECT COUNT(*) AS cnt
          FROM transactions t
-         WHERE t.status IN ('PENDING', 'ACCEPTED')
+         WHERE t.status IN ('PROCESSING', 'PENDING', 'ACCEPTED')
            AND t.api_sent_at IS NULL`
       ),
     ]);
@@ -1102,7 +1296,7 @@ router.post('/transactions/:txnId/simulate-callback', async (req, res) => {
       existing.txn_id,
       targetStatus,
       resolvedOpRefId,
-      ['PENDING'],
+      ['PROCESSING', 'PENDING', 'ACCEPTED'],
       existing.vendor_id ?? null,
       {
         setResTime: true,
@@ -1248,11 +1442,11 @@ router.post('/transactions/:id/resend', async (req, res) => {
     }
 
     const txn = rows[0];
-    if (txn.status !== 'PENDING' && txn.status !== 'ACCEPTED') {
+    if (!['PROCESSING', 'PENDING', 'ACCEPTED'].includes(txn.status)) {
       await conn.rollback();
       return res.status(400).json({
         status: 'ERROR',
-        message: `Cannot resend transaction with status ${txn.status}; only PENDING or ACCEPTED transactions can be resent`,
+        message: `Cannot resend transaction with status ${txn.status}; only PROCESSING, PENDING, or ACCEPTED transactions can be resent`,
       });
     }
 
@@ -1261,7 +1455,8 @@ router.post('/transactions/:id/resend', async (req, res) => {
 
     await conn.execute(
       `UPDATE transactions
-       SET status = 'PENDING',
+       SET status = 'PROCESSING',
+           api_sent_at = NULL,
            resend_count = ?,
            resend_time = NOW(),
            resend_by = ?,
@@ -1344,7 +1539,7 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
     });
   }
 
-  if ((action === 'FORCE_SUCCESS' || action === 'LATE_SUCCESS_REDEBIT') && !opTxnId) {
+  if (action === 'LATE_SUCCESS_REDEBIT' && !opTxnId) {
     return res.status(400).json({
       status: 'ERROR',
       message: `op_txn_id is required for ${action}`,
@@ -1465,8 +1660,8 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
 
     const allowedStatuses =
       action === 'FORCE_FAIL_REFUND'
-        ? ['PENDING', 'ACCEPTED', 'SUCCESS']
-        : ['PENDING', 'ACCEPTED'];
+        ? ['PROCESSING', 'PENDING', 'ACCEPTED', 'SUCCESS']
+        : ['PROCESSING', 'PENDING', 'ACCEPTED'];
 
     if (!allowedStatuses.includes(txn.status)) {
       return res.status(409).json({
@@ -1516,6 +1711,196 @@ router.post('/transactions/:id/manual-action', async (req, res) => {
       status: 'ERROR',
       message: 'Internal server error',
     });
+  }
+});
+
+/**
+ * Direct Quick Action: Mark PROCESSING/PENDING/ACCEPTED recharge as SUCCESS.
+ * Protected against double-success via DB transaction + FOR UPDATE + WHERE status IN ('PROCESSING', 'PENDING', 'ACCEPTED').
+ */
+router.post('/transactions/:id/mark-success', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const rawOpRef =
+    typeof req.body?.op_ref_id === 'string' && req.body.op_ref_id.trim() !== ''
+      ? req.body.op_ref_id.trim().slice(0, 64)
+      : typeof req.body?.op_txn_id === 'string' && req.body.op_txn_id.trim() !== ''
+      ? req.body.op_txn_id.trim().slice(0, 64)
+      : null;
+  const remark =
+    typeof req.body?.remark === 'string' && req.body.remark.trim() !== ''
+      ? req.body.remark.trim().slice(0, 255)
+      : null;
+
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = /^\d+$/.test(rawIdentifier) && Number.isInteger(numericId) && numericId > 0;
+  const adminName = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE txn_id = ? OR our_txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier, rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const allowed = ['PROCESSING', 'PENDING', 'ACCEPTED'];
+    if (!allowed.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${txn.status}; cannot mark SUCCESS again.`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      'SUCCESS',
+      rawOpRef,
+      allowed,
+      txn.vendor_id ?? null,
+      {
+        setResTime: true,
+        updatedBy: adminName,
+        opTxnId: rawOpRef,
+        statusMsg: `|admin-mark-success-by=${adminName}${rawOpRef ? ` ref=${rawOpRef}` : ''}${
+          remark ? ` (${remark})` : ''
+        }`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: remark,
+      }
+    );
+
+    if (!result.updated || result.skipped) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already finalized (${result.status}).`,
+      });
+    }
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      message: `Transaction ${txn.txn_id} marked SUCCESS`,
+      commission_credited: result.commission_credited || 0,
+      resolved_complaints: result.resolved_complaints || 0,
+      transaction: updatedRows[0]
+        ? {
+            ...updatedRows[0],
+            amount: Number(updatedRows[0].amount),
+            resend_count: Number(updatedRows[0].resend_count || 0),
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Admin mark-success error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+/**
+ * Direct Quick Action: Mark PROCESSING/PENDING/ACCEPTED recharge as FAILED & atomically refund user wallet.
+ * Protected against double-refund via DB transaction + FOR UPDATE + WHERE status IN ('PROCESSING', 'PENDING', 'ACCEPTED').
+ */
+router.post('/transactions/:id/refund', async (req, res) => {
+  const rawIdentifier = String(req.params.id || '').trim();
+  const remark =
+    typeof req.body?.remark === 'string' && req.body.remark.trim() !== ''
+      ? req.body.remark.trim().slice(0, 255)
+      : null;
+
+  if (!rawIdentifier) {
+    return res.status(400).json({ status: 'ERROR', message: 'Transaction ID is required' });
+  }
+
+  const numericId = Number(rawIdentifier);
+  const isNumeric = /^\d+$/.test(rawIdentifier) && Number.isInteger(numericId) && numericId > 0;
+  const adminName = req.user.name || req.user.email || `Admin #${req.user.id}`;
+
+  try {
+    const [txnRows] = await pool.execute(
+      isNumeric
+        ? 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE id = ? OR txn_id = ? LIMIT 1'
+        : 'SELECT id, txn_id, vendor_id, status FROM transactions WHERE txn_id = ? OR our_txn_id = ? LIMIT 1',
+      isNumeric ? [numericId, rawIdentifier] : [rawIdentifier, rawIdentifier]
+    );
+
+    if (txnRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Transaction not found' });
+    }
+
+    const txn = txnRows[0];
+    const allowed = ['PROCESSING', 'PENDING', 'ACCEPTED'];
+    if (!allowed.includes(txn.status)) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${txn.status}; duplicate refund blocked.`,
+      });
+    }
+
+    const result = await finalizeTransaction(
+      txn.txn_id,
+      'FAILED',
+      null,
+      allowed,
+      txn.vendor_id ?? null,
+      {
+        setResTime: true,
+        updatedBy: adminName,
+        statusMsg: `|admin-refund-by=${adminName}${remark ? ` (${remark})` : ''}`,
+        autoResolveComplaintsSource: 'manual',
+        customComplaintRemark: remark || `Refunded by ${adminName}`,
+      }
+    );
+
+    if (!result.updated || result.skipped) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Transaction ${txn.txn_id} is already ${result.status}; duplicate refund blocked.`,
+      });
+    }
+
+    const [updatedRows] = await pool.execute(
+      `SELECT t.*, u.name AS user_name, u.wallet_balance AS user_wallet_balance, v.name AS vendor_name
+       FROM transactions t
+       JOIN users u ON u.id = t.user_id
+       LEFT JOIN vendors v ON v.id = t.vendor_id
+       WHERE t.txn_id = ?`,
+      [txn.txn_id]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      refunded: Boolean(result.refunded),
+      message: `Transaction ${txn.txn_id} marked FAILED and refunded`,
+      resolved_complaints: result.resolved_complaints || 0,
+      user_wallet_balance: updatedRows[0] ? Number(updatedRows[0].user_wallet_balance) : null,
+      transaction: updatedRows[0]
+        ? {
+            ...updatedRows[0],
+            amount: Number(updatedRows[0].amount),
+            resend_count: Number(updatedRows[0].resend_count || 0),
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error('Admin refund transaction error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 

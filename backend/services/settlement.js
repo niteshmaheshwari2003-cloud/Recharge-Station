@@ -140,7 +140,7 @@ async function finalizeTransaction(
   txnId,
   finalStatus,
   opRefId = null,
-  allowedCurrentStatuses = ['ACCEPTED', 'PENDING'],
+  allowedCurrentStatuses = ['PROCESSING', 'ACCEPTED', 'PENDING'],
   vendorId = null,
   extraFields = {}
 ) {
@@ -188,7 +188,8 @@ async function finalizeTransaction(
         ? extraFields.updatedBy.trim().slice(0, 100)
         : null;
 
-    await conn.execute(
+    const allowedPlaceholders = allowedCurrentStatuses.map(() => '?').join(', ');
+    const [updateRes] = await conn.execute(
       `UPDATE transactions
        SET status = ?,
            op_ref_id = COALESCE(?, op_ref_id),
@@ -198,7 +199,7 @@ async function finalizeTransaction(
            vendor_txn_id = COALESCE(?, vendor_txn_id),
            op_txn_id = COALESCE(?, op_txn_id),
            updated_by = COALESCE(?, updated_by)
-       WHERE txn_id = ?`,
+       WHERE txn_id = ? AND status IN (${allowedPlaceholders})`,
       [
         finalStatus,
         opRefId,
@@ -210,8 +211,22 @@ async function finalizeTransaction(
         opTxnId,
         updatedBy,
         txnId,
+        ...allowedCurrentStatuses,
       ]
     );
+
+    if (Number(updateRes.affectedRows || 0) === 0) {
+      await conn.rollback();
+      return {
+        found: true,
+        updated: false,
+        skipped: true,
+        txn_id: txnId,
+        status: row.status,
+        op_ref_id: row.op_ref_id,
+        op_txn_id: row.op_txn_id,
+      };
+    }
 
     let commissionCredited = 0;
     let vendorMarginPercent = 0;
@@ -240,7 +255,7 @@ async function finalizeTransaction(
         [txnId]
       );
 
-      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PENDING'].includes(row.status)) {
+      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PROCESSING', 'PENDING'].includes(row.status)) {
         await restoreStockInTx(conn, { stockId: row.stock_id, amount: row.amount });
       }
 
@@ -260,7 +275,7 @@ async function finalizeTransaction(
       }
     } else if (finalStatus === 'SUCCESS') {
       const operatorCode = String(row.operator || '').trim().toUpperCase();
-      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PENDING'].includes(row.status)) {
+      if (row.stock_id && ['INITIATED', 'ACCEPTED', 'PROCESSING', 'PENDING'].includes(row.status)) {
         await restoreStockInTx(conn, { stockId: row.stock_id, amount: row.amount });
       }
 

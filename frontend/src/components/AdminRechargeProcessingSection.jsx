@@ -178,7 +178,10 @@ export default function AdminRechargeProcessingSection({
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {transactions.map((txn) => {
-                  const canResend = txn.status === 'PENDING' || txn.status === 'ACCEPTED';
+                  const canResend =
+                    txn.status === 'PROCESSING' ||
+                    txn.status === 'PENDING' ||
+                    txn.status === 'ACCEPTED';
                   return (
                   <tr key={txn.txn_id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
@@ -258,7 +261,7 @@ export default function AdminRechargeProcessingSection({
                         title={
                           canResend
                             ? 'Resend to vendor queue'
-                            : 'Only PENDING/ACCEPTED transactions can be resent'
+                            : 'Only PROCESSING/PENDING/ACCEPTED transactions can be resent'
                         }
                         className="rounded border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                       >

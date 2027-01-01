@@ -174,7 +174,7 @@ async function handleVendorCallbackUpdate({
     targetTxnId,
     normalizedStatus,
     resolvedOpRefId,
-    ['PENDING', 'ACCEPTED'],
+    ['PROCESSING', 'PENDING', 'ACCEPTED'],
     effectiveVendorId,
     {
       setResTime: true,

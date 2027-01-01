@@ -1141,8 +1141,8 @@ export default function AdminDashboard() {
 
       {activeTab === 'purchase-processing' && (
         <AdminRechargeReportSection
-          title="Processing Recharge (ACCEPTED)"
-          presetStatus="ACCEPTED"
+          title="Processing Recharge (PROCESSING)"
+          presetStatus="PROCESSING"
           users={users}
           vendors={vendors}
           onDataUpdated={() => loadAll(true)}

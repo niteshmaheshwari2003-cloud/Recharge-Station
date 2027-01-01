@@ -201,7 +201,7 @@ async function executeRechargeRequest({
 
     await conn.execute(
       `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, stock_id, status, req_time, our_txn_id, user_req_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACCEPTED', NOW(), ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?)`,
       [
         txnId,
         userId,
@@ -267,6 +267,7 @@ async function executeRechargeRequest({
       operator: operatorCode,
       circle: cleanCircle,
       amount: cleanAmount,
+      status: 'PROCESSING',
       closing_balance: closingBalance,
     };
   } catch (err) {

@@ -20,7 +20,9 @@ export default function AdminBulkActionBar({
   const unhitSelectedCount = useMemo(
     () =>
       selectedTxns.filter(
-        (txn) => (txn.status === 'PENDING' || txn.status === 'ACCEPTED') && !txn.api_sent_at
+        (txn) =>
+          (txn.status === 'PROCESSING' || txn.status === 'PENDING' || txn.status === 'ACCEPTED') &&
+          !txn.api_sent_at
       ).length,
     [selectedTxns]
   );

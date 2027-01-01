@@ -242,7 +242,7 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
     });
 
     return res.status(202).json({
-      status: 'PENDING',
+      status: outcome.status || 'PROCESSING',
       our_txn_id: outcome.our_txn_id,
       txn_id: outcome.txn_id,
       client_req_id: outcome.user_req_id,

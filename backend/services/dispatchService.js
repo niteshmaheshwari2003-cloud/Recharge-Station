@@ -42,6 +42,14 @@ async function ensureDispatchColumns() {
         'ALTER TABLE transactions ADD COLUMN last_error TEXT NULL AFTER vendor_request_payload'
       );
     }
+
+    const statusCol = cols.find((c) => String(c.Field).toLowerCase() === 'status');
+    const statusType = String(statusCol?.Type || '').toUpperCase();
+    if (!statusType.includes("'PROCESSING'") || !statusType.includes("'INITIATED'")) {
+      await pool.execute(
+        "ALTER TABLE transactions MODIFY COLUMN status ENUM('INITIATED', 'ACCEPTED', 'PROCESSING', 'PENDING', 'SUCCESS', 'FAILED') NOT NULL DEFAULT 'PROCESSING'"
+      );
+    }
   })().catch((err) => {
     ensureColumnsPromise = null;
     throw err;

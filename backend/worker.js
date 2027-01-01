@@ -27,6 +27,7 @@ const {
   saveVendorRequestPayload,
 } = require('./services/dispatchService');
 
+const { emitRechargeUpdated } = require('./services/socketService');
 const VALID_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
 
 const PRE_SEND_ERROR_CODES = new Set([
@@ -257,13 +258,16 @@ async function callSupplier(payload) {
         .catch(() => [[{ cnt: 0 }]]);
       if (Number(activeVendorRow?.cnt || 0) === 0) {
         await saveVendorRequestPayload(payload.txn_id, payload).catch(() => {});
+        await recordDispatchError(payload.txn_id, 'No active vendor configured', {
+          clearApiSentAt: true,
+        }).catch(() => {});
         return {
-          status: 'PENDING',
+          status: 'PROCESSING',
           opRefId: null,
           vendorId: null,
           vendorTxnId: null,
           opTxnId: null,
-          statusMsg: '[demo-mode: no active vendor configured, awaiting callback/admin action]',
+          statusMsg: '[demo-mode: no active vendor configured, awaiting admin action]',
         };
       }
     }
@@ -273,12 +277,12 @@ async function callSupplier(payload) {
       clearApiSentAt: true,
     }).catch(() => {});
     return {
-      status: 'FAILED',
+      status: 'PROCESSING',
       opRefId: null,
       vendorId: null,
       vendorTxnId: null,
       opTxnId: null,
-      statusMsg: `[${plan.reason || 'no-eligible-vendor'}]`,
+      statusMsg: `[not-sent: ${plan.reason || 'no-eligible-vendor'}]`,
     };
   }
 
@@ -327,7 +331,7 @@ async function callSupplier(payload) {
     if (attempt.preSendFailure) {
       if (!nextVendor) {
         return {
-          status: 'FAILED',
+          status: 'PROCESSING',
           opRefId: null,
           vendorId: attempt.vendorId,
           vendorTxnId: null,
@@ -419,11 +423,24 @@ async function processRechargeJob(job) {
       target_vendor_id: job.data.target_vendor_id || null,
     });
 
+  if (finalStatus === 'PROCESSING') {
+    await pool.execute(
+      `UPDATE transactions
+       SET status = 'PROCESSING',
+           vendor_id = COALESCE(?, vendor_id),
+           status_msg = CASE WHEN ? IS NOT NULL THEN CONCAT(COALESCE(status_msg, ''), ?) ELSE status_msg END
+       WHERE txn_id = ? AND status IN ('PROCESSING', 'ACCEPTED')`,
+      [vendorId ?? null, statusMsg || null, statusMsg || null, txn_id]
+    );
+    await emitRechargeUpdated({ txnId: txn_id, userId: user_id });
+    return { txn_id, status: 'PROCESSING', unhit: true };
+  }
+
   const result = await finalizeTransaction(
     txn_id,
     finalStatus,
     opRefId,
-    ['ACCEPTED', 'PENDING'],
+    ['PROCESSING', 'ACCEPTED', 'PENDING'],
     vendorId,
     { setResTime: true, statusMsg, vendorTxnId, opTxnId }
   );

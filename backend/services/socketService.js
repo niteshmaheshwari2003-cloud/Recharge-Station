@@ -161,7 +161,7 @@ async function emitToRoom(room, event, payload) {
 async function getNavCountsSnapshot() {
   const [[pendingTxnRows], [procRows], [compRows], [fundRows], pendingKycCount] = await Promise.all([
     pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
-    pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'ACCEPTED'"),
+    pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) IN ('PROCESSING', 'ACCEPTED')"),
     pool
       .execute(
         "SELECT COUNT(*) AS cnt FROM complaints WHERE UPPER(status) IN ('PENDING', 'OPEN', 'IN_PROGRESS')"
