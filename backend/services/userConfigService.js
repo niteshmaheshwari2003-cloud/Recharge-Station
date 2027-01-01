@@ -49,6 +49,12 @@ async function ensureUserConfigSchema() {
       if (!existingUserCols.has('is_locked')) {
         userAlters.push('ADD COLUMN is_locked TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active');
       }
+      if (!existingUserCols.has('is_deleted')) {
+        userAlters.push('ADD COLUMN is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_locked');
+      }
+      if (!existingUserCols.has('deleted_at')) {
+        userAlters.push('ADD COLUMN deleted_at DATETIME NULL AFTER is_deleted');
+      }
       if (!existingUserCols.has('assigned_vendor_id')) {
         userAlters.push('ADD COLUMN assigned_vendor_id BIGINT UNSIGNED NULL AFTER is_locked');
       }
@@ -101,6 +107,8 @@ function formatAdminUserRecord(row) {
     block_amount: round2(row.block_amount),
     credit_limit: round2(row.credit_limit),
     is_active: Boolean(row.is_active),
+    is_deleted: Boolean(row.is_deleted),
+    deleted_at: row.deleted_at || null,
     is_locked: Boolean(row.is_locked),
     assigned_vendor_id: row.assigned_vendor_id ? Number(row.assigned_vendor_id) : null,
     two_factor_enabled: Boolean(row.two_factor_enabled),

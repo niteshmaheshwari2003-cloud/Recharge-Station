@@ -90,7 +90,7 @@ async function verifyApiKey(req, res, next) {
               ac.allowed_ips, ac.whitelisted_ips,
               ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
               ac.is_api_enabled,
-              u.id, u.name, u.email, u.role, u.is_active, u.is_locked,
+              u.id, u.name, u.email, u.role, u.is_active, u.is_deleted, u.is_locked,
               u.block_amount, u.credit_limit, u.assigned_vendor_id, u.wallet_balance
        FROM api_credentials ac
        JOIN users u ON u.id = ac.user_id
@@ -107,6 +107,13 @@ async function verifyApiKey(req, res, next) {
     }
 
     const record = rows[0];
+    if (Number(record.is_deleted) === 1) {
+      return sendApiError(res, 403, {
+        errorCode: 'ACCOUNT_DELETED',
+        message: 'Account has been deleted by Admin.',
+      });
+    }
+
     if (!record.is_active) {
       return sendApiError(res, 403, {
         errorCode: 'ACCOUNT_PAUSED',
@@ -490,6 +497,7 @@ router.get('/admin/api-users', verifyToken, requireAdmin, async (req, res) => {
        FROM users u
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
        WHERE u.role IN ('RETAILER', 'DISTRIBUTOR', 'APIUSER')
+         AND COALESCE(u.is_deleted, 0) = 0
        ORDER BY u.id ASC`
     );
 

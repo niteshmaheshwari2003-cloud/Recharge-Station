@@ -47,6 +47,7 @@ router.get('/users', async (req, res) => {
               ac.last_used_at
        FROM users u
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       WHERE COALESCE(u.is_deleted, 0) = 0
        ORDER BY u.id DESC`
     );
 
@@ -305,6 +306,118 @@ router.post('/users/:id/regenerate-api-key', async (req, res) => {
     });
   } catch (err) {
     console.error('Regenerate user API key error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+/**
+ * Safe Soft-Delete User endpoint (DELETE /api/v1/admin/users/:id):
+ * - Blocks deleting ADMIN users
+ * - Blocks deleting users with PROCESSING / PENDING / ACCEPTED / INITIATED recharges
+ * - Blocks non-zero wallet balances unless confirm_non_zero is explicitly provided
+ * - Sets is_deleted = 1, is_active = 0, is_locked = 1, disables API access cleanly
+ */
+router.delete('/users/:id', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  if (targetUserId === Number(req.user.id)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'You cannot delete your own currently logged-in Admin account.',
+    });
+  }
+
+  const confirmNonZero =
+    req.query.confirm_non_zero === '1' ||
+    req.query.confirm_non_zero === 'true' ||
+    req.body?.confirm_non_zero === true ||
+    req.body?.force === true;
+
+  try {
+    await ensureUserConfigSchema();
+    const [userRows] = await pool.execute(
+      `SELECT id, name, email, role, wallet_balance, is_active, is_deleted
+       FROM users
+       WHERE id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    if (userRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const target = userRows[0];
+    if (Number(target.is_deleted) === 1) {
+      return res.status(200).json({
+        status: 'OK',
+        soft_deleted: true,
+        already_deleted: true,
+        user_id: targetUserId,
+        message: `User ${target.name} (#${targetUserId}) is already deleted.`,
+      });
+    }
+
+    if (String(target.role || '').toUpperCase() === 'ADMIN') {
+      return res.status(403).json({
+        status: 'FORBIDDEN',
+        message: 'Admin accounts cannot be deleted.',
+      });
+    }
+
+    const [[activeTxnRow]] = await pool.execute(
+      `SELECT COUNT(*) AS cnt
+       FROM transactions
+       WHERE user_id = ?
+         AND status IN ('INITIATED', 'ACCEPTED', 'PROCESSING', 'PENDING')`,
+      [targetUserId]
+    );
+    const activeCount = Number(activeTxnRow?.cnt || 0);
+    if (activeCount > 0) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: `Cannot delete user "${target.name}" while ${activeCount} PROCESSING/PENDING recharge(s) exist. Resolve or refund them first.`,
+      });
+    }
+
+    const walletBal = Math.round(Number(target.wallet_balance || 0) * 100) / 100;
+    if (Math.abs(walletBal) >= 0.01 && !confirmNonZero) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        require_confirm: true,
+        wallet_balance: walletBal,
+        message: `User "${target.name}" still has a wallet balance of ₹${walletBal.toFixed(
+          2
+        )}. Settle balance to ₹0.00 or confirm soft-delete anyway.`,
+      });
+    }
+
+    await pool.execute(
+      `UPDATE users
+       SET is_deleted = 1,
+           is_active = 0,
+           is_locked = 1,
+           deleted_at = NOW(),
+           token_version = token_version + 1
+       WHERE id = ?`,
+      [targetUserId]
+    );
+
+    await pool.execute('UPDATE api_credentials SET is_api_enabled = 0 WHERE user_id = ?', [
+      targetUserId,
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      soft_deleted: true,
+      user_id: targetUserId,
+      message: `User "${target.name}" (#${targetUserId}) deactivated and soft-deleted (history preserved).`,
+    });
+  } catch (err) {
+    console.error('Admin soft-delete user error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

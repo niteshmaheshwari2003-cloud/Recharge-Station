@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   role ENUM('ADMIN', 'RETAILER', 'DISTRIBUTOR', 'APIUSER') NOT NULL DEFAULT 'RETAILER',
   package_plan VARCHAR(100) NULL DEFAULT 'Standard',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
+  is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+  deleted_at DATETIME NULL,
   is_locked TINYINT(1) NOT NULL DEFAULT 0,
   assigned_vendor_id BIGINT UNSIGNED NULL,
   kyc_status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'pending',

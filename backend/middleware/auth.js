@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 const { ensureKycSchema } = require('../services/kycService');
+const { ensureUserConfigSchema } = require('../services/userConfigService');
 
 function getJwtSecret() {
   const secret = process.env.JWT_SECRET;
@@ -32,8 +33,9 @@ async function verifyToken(req, res, next) {
       });
     }
     await ensureKycSchema();
+    await ensureUserConfigSchema();
     const [rows] = await pool.execute(
-      'SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, name, email, role, is_active, is_deleted, kyc_status, kyc_rejection_reason, token_version FROM users WHERE id = ? LIMIT 1',
       [decoded.id]
     );
 
@@ -45,6 +47,12 @@ async function verifyToken(req, res, next) {
     }
 
     const user = rows[0];
+    if (Number(user.is_deleted) === 1) {
+      return res.status(403).json({
+        status: 'FORBIDDEN',
+        message: 'Account has been deleted',
+      });
+    }
     if (!user.is_active) {
       return res.status(403).json({
         status: 'FORBIDDEN',

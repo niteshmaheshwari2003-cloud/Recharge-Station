@@ -177,6 +177,9 @@ export default function AdminDashboard() {
   const [walletRemark, setWalletRemark] = useState('');
   const [walletSaving, setWalletSaving] = useState(false);
   const [editUserModalId, setEditUserModalId] = useState(null);
+  const [deleteUserTarget, setDeleteUserTarget] = useState(null);
+  const [deleteNonZeroConfirmed, setDeleteNonZeroConfirmed] = useState(false);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // Vendor modal state
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
@@ -859,6 +862,41 @@ export default function AdminDashboard() {
     }
   }
 
+  function openDeleteUserModal(targetUser) {
+    setDeleteUserTarget(targetUser);
+    setDeleteNonZeroConfirmed(false);
+  }
+
+  async function handleConfirmDeleteUser(e) {
+    e?.preventDefault();
+    if (!deleteUserTarget) return;
+    setDeletingUser(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const hasBalance = Math.abs(Number(deleteUserTarget.wallet_balance || 0)) >= 0.01;
+      const shouldConfirmNonZero = deleteNonZeroConfirmed || !hasBalance;
+      const { data } = await client.delete(`/admin/users/${deleteUserTarget.id}`, {
+        params: shouldConfirmNonZero ? { confirm_non_zero: 1 } : undefined,
+      });
+      setUsers((prev) => prev.filter((u) => u.id !== deleteUserTarget.id));
+      setDeleteUserTarget(null);
+      setBanner({
+        type: 'success',
+        text: data?.message || `Soft-deleted user ${deleteUserTarget.name}.`,
+      });
+    } catch (err) {
+      if (err?.response?.data?.require_confirm) {
+        setDeleteNonZeroConfirmed(true);
+      }
+      setBanner({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to delete user'),
+      });
+    } finally {
+      setDeletingUser(false);
+    }
+  }
+
   return (
     <DashboardLayout
       title="Admin Console"
@@ -980,7 +1018,7 @@ export default function AdminDashboard() {
                           onClick={() => setEditUserModalId(u.id)}
                           className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                         >
-                          Edit User
+                          Edit
                         </button>
                         {(u.two_factor_enabled || u.email_otp_enabled) && (
                           <button
@@ -998,7 +1036,7 @@ export default function AdminDashboard() {
                           onClick={() => handleToggleUserStatus(u)}
                           className={`rounded-lg px-3 py-1.5 text-xs font-semibold border disabled:opacity-50 ${
                             u.is_active
-                              ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                              ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                               : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                           }`}
                         >
@@ -1015,6 +1053,19 @@ export default function AdminDashboard() {
                           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                         >
                           Add / Deduct Wallet
+                        </button>
+                        <button
+                          type="button"
+                          disabled={String(u.role || '').toUpperCase() === 'ADMIN'}
+                          onClick={() => openDeleteUserModal(u)}
+                          title={
+                            String(u.role || '').toUpperCase() === 'ADMIN'
+                              ? 'Admin accounts cannot be deleted'
+                              : 'Soft-delete user (preserves recharge & ledger history)'
+                          }
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          Delete
                         </button>
                       </td>
                     </tr>
@@ -1103,7 +1154,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Email</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">Balance</th>
-                    <th className="px-4 py-3 text-right font-semibold text-slate-600">Quick Action</th>
+                    <th className="px-4 py-3 text-right font-semibold text-slate-600">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -1118,7 +1169,14 @@ export default function AdminDashboard() {
                       <td className="px-4 py-3 text-right font-bold text-slate-900">
                         {formatINR(u.wallet_balance)}
                       </td>
-                      <td className="px-4 py-3 text-right space-x-2">
+                      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setEditUserModalId(u.id)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                        >
+                          Edit
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleToggleUserStatus(u)}
@@ -1137,6 +1195,19 @@ export default function AdminDashboard() {
                           className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
                         >
                           Wallet
+                        </button>
+                        <button
+                          type="button"
+                          disabled={String(u.role || '').toUpperCase() === 'ADMIN'}
+                          onClick={() => openDeleteUserModal(u)}
+                          title={
+                            String(u.role || '').toUpperCase() === 'ADMIN'
+                              ? 'Admin accounts cannot be deleted'
+                              : 'Soft-delete user'
+                          }
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          Delete
                         </button>
                       </td>
                     </tr>
@@ -1698,6 +1769,65 @@ export default function AdminDashboard() {
         onSaved={() => loadAll(true)}
         onBanner={setBanner}
       />
+
+      {deleteUserTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+            <h3 className="text-lg font-bold text-slate-900">
+              Confirm Delete User #{deleteUserTarget.id}
+            </h3>
+            <p className="mt-1 text-xs text-slate-600">
+              Are you sure you want to soft-delete <strong>{deleteUserTarget.name}</strong> (
+              {deleteUserTarget.email || deleteUserTarget.role})?
+            </p>
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1">
+              <p>
+                Soft-delete sets <code className="font-mono font-bold">is_deleted = 1</code> and{' '}
+                <code className="font-mono font-bold">is_active = 0</code> so past recharge reports
+                and wallet ledger history remain intact.
+              </p>
+              {Math.abs(Number(deleteUserTarget.wallet_balance || 0)) >= 0.01 && (
+                <p className="font-bold text-rose-700">
+                  Warning: This user currently holds a wallet balance of{' '}
+                  {formatINR(deleteUserTarget.wallet_balance)}.
+                </p>
+              )}
+            </div>
+            {Math.abs(Number(deleteUserTarget.wallet_balance || 0)) >= 0.01 && (
+              <label className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteNonZeroConfirmed}
+                  onChange={(e) => setDeleteNonZeroConfirmed(e.target.checked)}
+                  className="rounded border-slate-300 text-rose-600"
+                />
+                <span>Confirm soft-delete despite non-zero wallet balance</span>
+              </label>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteUserTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  deletingUser ||
+                  (Math.abs(Number(deleteUserTarget.wallet_balance || 0)) >= 0.01 &&
+                    !deleteNonZeroConfirmed)
+                }
+                onClick={handleConfirmDeleteUser}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingUser ? 'Deleting...' : 'Confirm Soft Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <AdminVendorEditModal
         open={vendorModalOpen}

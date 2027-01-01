@@ -9,6 +9,7 @@ const { verifyAndConsumeCode } = require('../services/twoFactorService');
 const { sendOtpEmail } = require('../services/emailService');
 const { recordAuthActivity } = require('../utils/geoLookup');
 const { ensureKycSchema } = require('../services/kycService');
+const { ensureUserConfigSchema } = require('../services/userConfigService');
 
 const router = express.Router();
 
@@ -150,8 +151,9 @@ router.post('/login', async (req, res) => {
 
   try {
     await ensureKycSchema();
+    await ensureUserConfigSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, password_hash, role, is_active, kyc_status, kyc_rejection_reason,
+      `SELECT id, name, email, password_hash, role, is_active, is_deleted, kyc_status, kyc_rejection_reason,
               token_version, two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
        FROM users
        WHERE email = ?
@@ -167,6 +169,12 @@ router.post('/login', async (req, res) => {
     }
 
     const row = rows[0];
+    if (Number(row.is_deleted) === 1) {
+      return res.status(403).json({
+        status: 'FORBIDDEN',
+        message: 'This account has been deleted.',
+      });
+    }
     const passwordMatches = await bcrypt.compare(password, row.password_hash);
     if (!passwordMatches) {
       return res.status(401).json({
