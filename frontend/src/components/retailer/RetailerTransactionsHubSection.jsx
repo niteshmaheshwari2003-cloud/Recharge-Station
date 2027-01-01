@@ -26,6 +26,7 @@ export default function RetailerTransactionsHubSection({
   const [operator, setOperator] = useState('JIO');
   const [circle, setCircle] = useState('MP & CG');
   const [amount, setAmount] = useState('');
+  const [selectedPlan, setSelectedPlan] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [matchedStock, setMatchedStock] = useState(null);
   const [stockLoading, setStockLoading] = useState(false);
@@ -126,6 +127,7 @@ export default function RetailerTransactionsHubSection({
       });
       setMobile('');
       setAmount('');
+      setSelectedPlan(null);
       await Promise.all([onRechargeSuccess?.(), loadMatchedStock(operator, circle)]);
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Recharge request failed') });
@@ -195,7 +197,10 @@ export default function RetailerTransactionsHubSection({
             <label className="block text-xs font-semibold text-slate-600 mb-1">Operator</label>
             <select
               value={operator}
-              onChange={(e) => setOperator(e.target.value)}
+              onChange={(e) => {
+                setOperator(e.target.value);
+                setSelectedPlan(null);
+              }}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
             >
               {OPERATORS.map((op) => (
@@ -247,10 +252,20 @@ export default function RetailerTransactionsHubSection({
               step="0.01"
               required
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => {
+                setAmount(e.target.value);
+                setSelectedPlan(null);
+              }}
               placeholder="199"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
             />
+            {selectedPlan && (
+              <p className="mt-1 text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded px-2 py-1">
+                <strong>₹{selectedPlan.price ?? selectedPlan.amount ?? selectedPlan.rs}</strong>
+                {selectedPlan.validity ? ` · ${selectedPlan.validity}` : ''}
+                {selectedPlan.description ? ` — ${selectedPlan.description}` : ''}
+              </p>
+            )}
           </div>
 
           <div>
@@ -577,7 +592,14 @@ export default function RetailerTransactionsHubSection({
         circle={circle}
         mobile={mobile}
         onSelectPlan={(plan) => {
-          setAmount(String(plan.price));
+          const resolved =
+            plan && typeof plan === 'object'
+              ? plan.price ?? plan.amount ?? plan.rs ?? ''
+              : plan;
+          if (resolved !== '' && resolved !== null && resolved !== undefined) {
+            setAmount(String(resolved));
+          }
+          setSelectedPlan(plan && typeof plan === 'object' ? plan : null);
           setPlanModalState({ open: false, mode: 'browse' });
         }}
         onClose={() => setPlanModalState((prev) => ({ ...prev, open: false }))}

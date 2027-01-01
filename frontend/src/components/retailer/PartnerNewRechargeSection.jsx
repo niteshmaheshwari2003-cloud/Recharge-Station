@@ -37,6 +37,7 @@ export default function PartnerNewRechargeSection({
   const [operator, setOperator] = useState('JIO');
   const [circle, setCircle] = useState('MP & CG');
   const [amount, setAmount] = useState('');
+  const [selectedPlan, setSelectedPlan] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const [walletBalance, setWalletBalance] = useState(() => Number(user?.wallet_balance ?? 0));
@@ -123,6 +124,7 @@ export default function PartnerNewRechargeSection({
 
   function handleServiceTypeChange(nextType) {
     setServiceType(nextType);
+    setSelectedPlan(null);
     if (nextType === 'DTH') {
       setOperator(DTH_OPERATORS[0].code);
       setCircle('ALL');
@@ -197,6 +199,7 @@ export default function PartnerNewRechargeSection({
 
       setMobile('');
       setAmount('');
+      setSelectedPlan(null);
       await Promise.all([
         onRechargeSuccess?.(),
         refreshUser?.(),
@@ -269,7 +272,10 @@ export default function PartnerNewRechargeSection({
                 </label>
                 <select
                   value={operator}
-                  onChange={(e) => setOperator(e.target.value)}
+                  onChange={(e) => {
+                    setOperator(e.target.value);
+                    setSelectedPlan(null);
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 >
                   {operatorOptions.map((op) => (
@@ -328,10 +334,39 @@ export default function PartnerNewRechargeSection({
                   step="0.01"
                   required
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => {
+                    setAmount(e.target.value);
+                    setSelectedPlan(null);
+                  }}
                   placeholder={serviceType === 'DTH' ? '300' : '199'}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
+                {selectedPlan && (
+                  <div className="mt-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-bold">
+                        ₹{selectedPlan.price ?? selectedPlan.amount ?? selectedPlan.rs}
+                      </span>
+                      {selectedPlan.validity ? (
+                        <span className="font-semibold"> · Validity: {selectedPlan.validity}</span>
+                      ) : null}
+                      {selectedPlan.data ? <span> · {selectedPlan.data}</span> : null}
+                      {selectedPlan.description ? (
+                        <p className="text-[10px] text-blue-800/90 mt-0.5 leading-snug">
+                          {selectedPlan.description}
+                        </p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPlan(null)}
+                      className="text-blue-600 hover:text-blue-900 font-bold leading-none shrink-0"
+                      aria-label="Clear selected plan details"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -516,8 +551,15 @@ export default function PartnerNewRechargeSection({
         operator={operator}
         circle={circle === 'ALL' ? 'MP & CG' : circle}
         mobile={mobile}
-        onSelectPlan={(selectedAmt) => {
-          setAmount(String(selectedAmt));
+        onSelectPlan={(plan) => {
+          const resolved =
+            plan && typeof plan === 'object'
+              ? plan.price ?? plan.amount ?? plan.rs ?? ''
+              : plan;
+          if (resolved !== '' && resolved !== null && resolved !== undefined) {
+            setAmount(String(resolved));
+          }
+          setSelectedPlan(plan && typeof plan === 'object' ? plan : null);
           setPlanModalState({ open: false, mode: 'browse' });
         }}
         onClose={() => setPlanModalState({ open: false, mode: 'browse' })}

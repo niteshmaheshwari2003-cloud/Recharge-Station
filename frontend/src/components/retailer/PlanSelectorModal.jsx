@@ -12,6 +12,12 @@ const CATEGORY_TABS = [
   { id: 'ALL', label: 'All' },
 ];
 
+function resolvePlanAmount(plan) {
+  if (plan === null || plan === undefined) return '';
+  if (typeof plan !== 'object') return plan;
+  return plan.price ?? plan.amount ?? plan.rs ?? '';
+}
+
 export default function PlanSelectorModal({
   open,
   initialMode = 'browse', // 'browse' | 'roffer'
@@ -19,6 +25,7 @@ export default function PlanSelectorModal({
   circle,
   mobile = '',
   onSelectPlan,
+  onSelect,
   onClose,
 }) {
   const [activeTab, setActiveTab] = useState(initialMode === 'roffer' ? 'ROFFER' : 'ALL');
@@ -123,10 +130,23 @@ export default function PlanSelectorModal({
     const q = search.trim().toLowerCase();
     if (!q) return baseList;
     return baseList.filter((p) => {
-      const hay = `${p.price} ${p.validity} ${p.data} ${p.description} ${p.category}`.toLowerCase();
+      const hay = `${resolvePlanAmount(p)} ${p.validity} ${p.data} ${p.description} ${p.category}`.toLowerCase();
       return hay.includes(q);
     });
   }, [activeTab, browsePlans, rofferPlans, search]);
+
+  const handleSelectPlan = (plan) => {
+    const resolvedPrice = resolvePlanAmount(plan);
+    const normalizedPlan =
+      plan && typeof plan === 'object'
+        ? { ...plan, price: resolvedPrice, amount: resolvedPrice }
+        : { price: resolvedPrice, amount: resolvedPrice };
+    const callback = onSelectPlan || onSelect;
+    if (typeof callback === 'function') {
+      callback(normalizedPlan);
+    }
+    onClose?.();
+  };
 
   if (!open) return null;
 
@@ -245,14 +265,14 @@ export default function PlanSelectorModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {displayedPlans.map((plan) => (
                 <div
-                  key={plan.id}
+                  key={plan.id || `${resolvePlanAmount(plan)}-${plan.validity}-${plan.category}`}
                   className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 hover:border-indigo-300 hover:bg-indigo-50/30 transition-colors flex flex-col justify-between gap-2.5"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="text-lg font-extrabold text-slate-900">
-                          ₹{plan.price}
+                          ₹{resolvePlanAmount(plan)}
                         </span>
                         <span className="ml-2 rounded-md bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           {plan.category}
@@ -260,7 +280,7 @@ export default function PlanSelectorModal({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onSelectPlan?.(plan)}
+                        onClick={() => handleSelectPlan(plan)}
                         className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 shrink-0"
                       >
                         Select
