@@ -33,11 +33,9 @@ export default function PlanSelectorModal({
   const [rofferMobile, setRofferMobile] = useState(mobile);
 
   const [browsePlans, setBrowsePlans] = useState([]);
-  const [browseMeta, setBrowseMeta] = useState({ source: '', cached: false });
   const [browseLoading, setBrowseLoading] = useState(false);
 
   const [rofferPlans, setRofferPlans] = useState([]);
-  const [rofferMeta, setRofferMeta] = useState({ source: '', cached: false });
   const [rofferLoading, setRofferLoading] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
@@ -47,11 +45,10 @@ export default function PlanSelectorModal({
     setBrowseLoading(true);
     setErrorMsg('');
     try {
-      const { data } = await client.get('/plans/browse', {
+      const { data } = await client.get('/plans', {
         params: { operator, circle },
       });
       setBrowsePlans(data.plans || []);
-      setBrowseMeta({ source: data.source || 'MOCK', cached: Boolean(data.cached) });
     } catch (err) {
       setErrorMsg(getApiErrorMessage(err, 'Failed to load operator plans'));
     } finally {
@@ -73,7 +70,6 @@ export default function PlanSelectorModal({
           params: { mobile: cleanMob, operator },
         });
         setRofferPlans(data.plans || []);
-        setRofferMeta({ source: data.source || 'MOCK', cached: Boolean(data.cached) });
       } catch (err) {
         setErrorMsg(getApiErrorMessage(err, 'Failed to load R-Offers'));
       } finally {
@@ -130,7 +126,7 @@ export default function PlanSelectorModal({
     const q = search.trim().toLowerCase();
     if (!q) return baseList;
     return baseList.filter((p) => {
-      const hay = `${resolvePlanAmount(p)} ${p.validity} ${p.data} ${p.description} ${p.category}`.toLowerCase();
+      const hay = `${resolvePlanAmount(p)} ${p.validity} ${p.data_benefit || p.data} ${p.description} ${p.category}`.toLowerCase();
       return hay.includes(q);
     });
   }, [activeTab, browsePlans, rofferPlans, search]);
@@ -151,7 +147,6 @@ export default function PlanSelectorModal({
   if (!open) return null;
 
   const isLoading = activeTab === 'ROFFER' ? rofferLoading : browseLoading;
-  const activeMeta = activeTab === 'ROFFER' ? rofferMeta : browseMeta;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 px-3 sm:px-4">
@@ -165,18 +160,6 @@ export default function PlanSelectorModal({
             {circle && activeTab !== 'ROFFER' && (
               <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold">
                 {circle}
-              </span>
-            )}
-            {activeMeta.source && (
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                  activeMeta.source === 'LIVE'
-                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
-                    : 'bg-amber-400/20 text-amber-200 border border-amber-300/40'
-                }`}
-              >
-                {activeMeta.source}
-                {activeMeta.cached ? ' · CACHED' : ''}
               </span>
             )}
           </div>
@@ -288,8 +271,8 @@ export default function PlanSelectorModal({
                     </div>
 
                     <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-700">
-                      <span>Validity: {plan.validity}</span>
-                      <span>Data/Benefits: {plan.data}</span>
+                      <span>Validity: {plan.validity || '-'}</span>
+                      <span>Data/Benefits: {plan.data_benefit || plan.data || '-'}</span>
                     </div>
 
                     <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">

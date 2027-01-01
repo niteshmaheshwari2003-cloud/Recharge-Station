@@ -611,3 +611,18 @@ CREATE TABLE IF NOT EXISTS operator_plan_denominations (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_op_circle_amount (operator, circle, amount)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS operator_plans (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  operator VARCHAR(32) NOT NULL,
+  circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+  category VARCHAR(32) NOT NULL DEFAULT 'Unlimited',
+  amount DECIMAL(10, 2) NOT NULL,
+  validity VARCHAR(64) NOT NULL DEFAULT '-',
+  data_benefit VARCHAR(120) NOT NULL DEFAULT '-',
+  description TEXT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_operator_circle_cat_amt (operator, circle, category, amount),
+  INDEX idx_op_plans_lookup (operator, circle, is_active, amount)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

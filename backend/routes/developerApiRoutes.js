@@ -217,8 +217,8 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
 
   if (!Number.isFinite(amount) || amount <= 0) {
     return sendApiError(res, 400, {
-      errorCode: 'INVALID_AMOUNT',
-      message: 'Please enter a valid positive recharge amount.',
+      errorCode: 'INVALID_PLAN_AMOUNT',
+      message: 'Please enter a valid positive active plan amount.',
     });
   }
 
@@ -226,7 +226,7 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
     const amountValidation = await validateExtRechargeAmount({ operator, circle, amount });
     if (!amountValidation.valid) {
       return sendApiError(res, 400, {
-        errorCode: 'INVALID_AMOUNT',
+        errorCode: amountValidation.errorCode || 'INVALID_PLAN_AMOUNT',
         message: amountValidation.message,
       });
     }
