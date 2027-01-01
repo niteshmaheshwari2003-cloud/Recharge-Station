@@ -32,9 +32,23 @@ CREATE TABLE IF NOT EXISTS vendors (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   vendor_code VARCHAR(64) NULL UNIQUE,
   name VARCHAR(100) NOT NULL,
+  vendor_type ENUM('WebApi', 'Demo') NOT NULL DEFAULT 'WebApi',
+  login_id VARCHAR(150) NULL,
+  api_password VARCHAR(255) NULL,
+  api_token VARCHAR(255) NULL,
+  min_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   api_url VARCHAR(512) NOT NULL,
+  recharge_method ENUM('GET', 'POST') NOT NULL DEFAULT 'POST',
+  recharge_response_type ENUM('JSON', 'XML', 'TEXT') NOT NULL DEFAULT 'JSON',
+  recharge_post_params TEXT NULL,
   status_check_url VARCHAR(512) NULL,
+  status_method ENUM('GET', 'POST') NOT NULL DEFAULT 'GET',
+  status_response_type ENUM('JSON', 'XML', 'TEXT') NOT NULL DEFAULT 'JSON',
+  status_post_params TEXT NULL,
   balance_check_url VARCHAR(512) NULL,
+  balance_method ENUM('GET', 'POST') NOT NULL DEFAULT 'GET',
+  balance_response_type ENUM('JSON', 'XML', 'TEXT') NOT NULL DEFAULT 'JSON',
+  balance_post_params TEXT NULL,
   complaint_api_url VARCHAR(512) NULL,
   api_key VARCHAR(255) NULL,
   webhook_secret VARCHAR(255) NULL,
@@ -610,6 +624,17 @@ CREATE TABLE IF NOT EXISTS operator_plan_denominations (
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_op_circle_amount (operator, circle, amount)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vendor_operator_codes (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  vendor_id BIGINT UNSIGNED NOT NULL,
+  operator_code VARCHAR(50) NOT NULL,
+  vendor_opcode VARCHAR(64) NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_voc_vendor_op (vendor_id, operator_code),
+  CONSTRAINT fk_voc_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS operator_plans (

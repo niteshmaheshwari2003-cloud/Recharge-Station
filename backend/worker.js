@@ -7,6 +7,7 @@ const pool = require('./config/db');
 const { connection, RECHARGE_QUEUE_NAME } = require('./config/queue');
 const { finalizeTransaction } = require('./services/settlement');
 const { resolveVendorUrl } = require('./services/vendorService');
+const { executeDynamicVendorHttp } = require('./services/vendorExecutionService');
 const {
   buildRoutingPlan,
   matchStopRouteMessage,
@@ -77,37 +78,79 @@ function isPreSendConnectionError(err) {
 /**
  * Send recharge request to a single vendor and classify any response / pre-send error / timeout.
  */
-async function attemptVendorCall(vendor, payload) {
+async function attemptVendorCall(vendorCandidate, payload) {
+  let vendor = vendorCandidate;
+  if (vendorCandidate?.id) {
+    const [fullRows] = await pool
+      .execute('SELECT * FROM vendors WHERE id = ? LIMIT 1', [vendorCandidate.id])
+      .catch(() => [[]]);
+    if (fullRows[0]) {
+      vendor = { ...vendorCandidate, ...fullRows[0] };
+    }
+  }
+
+  const minThreshold = Number(vendor.min_amount || 0);
+  if (minThreshold > 0 && Number(payload.amount) < minThreshold) {
+    const reason = `Amount ₹${payload.amount} below vendor min threshold ₹${minThreshold}`;
+    await recordDispatchError(payload.txn_id, reason, { clearApiSentAt: true }).catch(() => {});
+    return {
+      preSendFailure: true,
+      errCode: 'MIN_AMOUNT_BLOCKED',
+      status: 'FAILED',
+      rawMessage: reason,
+      opRefId: null,
+      vendorId: vendor.id,
+      vendorTxnId: null,
+      opTxnId: null,
+      statusMsg: `|p${vendor.priority}-v${vendor.id}-Blocked: ${reason}`,
+    };
+  }
+
   const supplierUrl = resolveVendorUrl(vendor.api_url, '/api/supplier/recharge');
-  const headers = vendor.api_key ? { 'x-api-key': vendor.api_key } : undefined;
-  const dispatchPayload = {
-    txn_id: payload.txn_id,
-    our_txn_id: payload.our_txn_id,
-    user_id: payload.user_id,
-    mobile: payload.mobile,
-    operator: payload.operator,
-    circle: payload.circle || null,
-    amount: payload.amount,
-    vendor_id: vendor.id,
-    supplier_url: supplierUrl,
-  };
 
   try {
-    const response = await vendorDispatchLimiter.run(async () => {
-      await markDispatchSent(payload.txn_id, dispatchPayload).catch(() => {});
-      return axios.post(supplierUrl, payload, {
-        timeout: VENDOR_HTTP_TIMEOUT_MS,
-        headers,
+    const { requestMeta, parsed } = await vendorDispatchLimiter.run(async () => {
+      await markDispatchSent(payload.txn_id, {
+        txn_id: payload.txn_id,
+        our_txn_id: payload.our_txn_id,
+        user_id: payload.user_id,
+        mobile: payload.mobile,
+        operator: payload.operator,
+        circle: payload.circle || null,
+        amount: payload.amount,
+        vendor_id: vendor.id,
+        supplier_url: supplierUrl,
+        method: vendor.recharge_method || 'POST',
+        response_type: vendor.recharge_response_type || 'JSON',
+      }).catch(() => {});
+
+      const execResult = await executeDynamicVendorHttp({
+        vendor,
+        urlTemplate: vendor.api_url,
+        defaultPath: '/api/supplier/recharge',
+        method: vendor.recharge_method || 'POST',
+        responseType: vendor.recharge_response_type || 'JSON',
+        postParamsTemplate: vendor.recharge_post_params || '',
+        txn: payload,
+        timeoutMs: VENDOR_HTTP_TIMEOUT_MS,
+        legacyJsonPayload: payload,
       });
+
+      await saveVendorRequestPayload(payload.txn_id, {
+        request: execResult.requestMeta,
+        raw_response: execResult.parsed.rawText,
+      }).catch(() => {});
+
+      return execResult;
     });
-    const rawStatus = String(response.data?.status || '').toUpperCase();
+
+    const rawStatus = String(parsed.status || '').toUpperCase();
     const status = VALID_STATUSES.has(rawStatus) ? rawStatus : 'PENDING';
-    const opRefId = response.data?.op_ref_id || null;
-    const vendorTxnId = response.data?.vendor_txn_id || opRefId || null;
-    const opTxnId = response.data?.op_txn_id || opRefId || null;
-    const cleanRespMsg =
-      response.data?.message || (status === 'SUCCESS' ? 'OK' : `HTTP ${response.status}`);
-    const msgPart = response.data?.message ? ` and msg=${response.data.message}` : '';
+    const opRefId = parsed.opRefId || null;
+    const vendorTxnId = parsed.vendorTxnId || opRefId || null;
+    const opTxnId = opRefId || null;
+    const cleanRespMsg = parsed.message || parsed.rawText || status;
+    const msgPart = cleanRespMsg ? ` and msg=${String(cleanRespMsg).slice(0, 120)}` : '';
     let statusMsg = `|p${vendor.priority}-v${vendor.id}-status=${status}${msgPart}${
       opRefId ? ` ref=${opRefId}` : ''
     }`;
@@ -124,7 +167,8 @@ async function attemptVendorCall(vendor, payload) {
     return {
       preSendFailure: false,
       status,
-      rawMessage: cleanRespMsg,
+      rawMessage: `${cleanRespMsg} [RAW: ${String(parsed.rawText || '').slice(0, 200)}]`,
+      requestMeta,
       opRefId,
       vendorId: vendor.id,
       vendorTxnId,

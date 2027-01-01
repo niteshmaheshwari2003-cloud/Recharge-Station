@@ -9,6 +9,7 @@ export default function AdminVendorListSection({
   onAddVendor,
   onEditVendor,
   onOpenVendorMargins,
+  onOpenVendorOpcodes,
   onDataUpdated,
   onBanner,
 }) {
@@ -145,8 +146,22 @@ export default function AdminVendorListSection({
                       #{v.id}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-semibold text-slate-900">{v.name}</div>
-                      <div className="text-[11px] text-slate-400">Priority #{v.priority}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">{v.name}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.2 text-[10px] font-bold border ${
+                            v.vendor_type === 'Demo'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                          }`}
+                        >
+                          {v.vendor_type || 'WebApi'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Priority #{v.priority}
+                        {Number(v.min_amount || 0) > 0 ? ` · Min ₹${Number(v.min_amount)}` : ''}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600 max-w-[200px] truncate" title={v.remark || ''}>
                       {v.remark || '-'}
@@ -217,12 +232,23 @@ export default function AdminVendorListSection({
                         <button
                           type="button"
                           onClick={() => onEditVendor?.(v)}
-                          title="Edit Vendor"
+                          title="Edit Vendor API & Settings"
                           aria-label={`Edit ${v.name}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-sm font-bold text-indigo-700 hover:bg-indigo-100"
                         >
                           ✎
                         </button>
+                        {onOpenVendorOpcodes && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenVendorOpcodes(v)}
+                            title="Vendor Opcode Mapping ([OOO])"
+                            aria-label={`Opcodes for ${v.name}`}
+                            className="inline-flex h-8 px-2 items-center justify-center rounded-lg border border-purple-200 bg-purple-50 text-[11px] font-bold text-purple-700 hover:bg-purple-100"
+                          >
+                            [OOO]
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openSettingsModal(v)}

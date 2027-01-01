@@ -49,6 +49,8 @@ import AdminVendorTransactionsSection from '../components/vendors/AdminVendorTra
 import AdminAiChatbox from '../components/AdminAiChatbox';
 import LiveStockSection from '../components/LiveStockSection';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
+import AdminVendorEditModal from '../components/vendors/AdminVendorEditModal';
+import AdminVendorOpcodesSection from '../components/vendors/AdminVendorOpcodesSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
 import AdminRetailerSalesReportSection from '../components/reports/AdminRetailerSalesReportSection';
@@ -98,6 +100,7 @@ const SETTING_PATH_BY_TAB = {
   'daybook-user-opwise': '/admin/daybook/user-opwise',
   'daybook-user-datewise': '/admin/daybook/user-datewise',
   'stocks-live': '/admin/stocks',
+  'vendors-opcodes': '/admin/vendors/opcodes',
 };
 
 const SETTING_TAB_BY_PATH = Object.fromEntries(
@@ -106,9 +109,23 @@ const SETTING_TAB_BY_PATH = Object.fromEntries(
 
 const EMPTY_VENDOR_FORM = {
   name: '',
+  vendor_type: 'WebApi',
+  login_id: '',
+  api_password: '',
+  api_token: '',
+  min_amount: 0,
   api_url: '',
+  recharge_method: 'POST',
+  recharge_response_type: 'JSON',
+  recharge_post_params: '',
   status_check_url: '',
+  status_method: 'GET',
+  status_response_type: 'JSON',
+  status_post_params: '',
   balance_check_url: '',
+  balance_method: 'GET',
+  balance_response_type: 'JSON',
+  balance_post_params: '',
   complaint_api_url: '',
   api_key: '',
   priority: 1,
@@ -164,6 +181,7 @@ export default function AdminDashboard() {
   const [editingVendorId, setEditingVendorId] = useState(null);
   const [vendorForm, setVendorForm] = useState(EMPTY_VENDOR_FORM);
   const [vendorSaving, setVendorSaving] = useState(false);
+  const [selectedOpcodeVendorId, setSelectedOpcodeVendorId] = useState(null);
 
   // Invoice generation form state
   const [invoiceUserId, setInvoiceUserId] = useState('');
@@ -445,6 +463,7 @@ export default function AdminDashboard() {
           { id: 'vendors-due', label: 'Due Amount' },
           { id: 'vendors-low-bal', label: 'Low Vendor Balance' },
           { id: 'vendors-pack-comm', label: 'PackComm-OpWise' },
+          { id: 'vendors-opcodes', label: 'Vendor Opcode Mapping' },
           { id: 'stocks-live', label: 'Live Stock / Stock List' },
         ],
       },
@@ -689,9 +708,23 @@ export default function AdminDashboard() {
     setEditingVendorId(vendor.id);
     setVendorForm({
       name: vendor.name || '',
+      vendor_type: vendor.vendor_type || 'WebApi',
+      login_id: vendor.login_id || '',
+      api_password: vendor.api_password || '',
+      api_token: vendor.api_token || '',
+      min_amount: Number(vendor.min_amount ?? 0),
       api_url: vendor.api_url || '',
+      recharge_method: vendor.recharge_method || 'POST',
+      recharge_response_type: vendor.recharge_response_type || 'JSON',
+      recharge_post_params: vendor.recharge_post_params || '',
       status_check_url: vendor.status_check_url || '',
+      status_method: vendor.status_method || 'GET',
+      status_response_type: vendor.status_response_type || 'JSON',
+      status_post_params: vendor.status_post_params || '',
       balance_check_url: vendor.balance_check_url || '',
+      balance_method: vendor.balance_method || 'GET',
+      balance_response_type: vendor.balance_response_type || 'JSON',
+      balance_post_params: vendor.balance_post_params || '',
       complaint_api_url: vendor.complaint_api_url || '',
       api_key: vendor.api_key || '',
       priority: Number(vendor.priority || 1),
@@ -710,6 +743,7 @@ export default function AdminDashboard() {
     const payload = {
       ...vendorForm,
       priority: Number(vendorForm.priority),
+      min_amount: Number(vendorForm.min_amount || 0),
       low_bal_alert: Number(vendorForm.low_bal_alert || 0),
       is_active: vendorForm.is_active ? 1 : 0,
     };
@@ -1429,7 +1463,19 @@ export default function AdminDashboard() {
           onAddVendor={openCreateVendor}
           onEditVendor={openEditVendor}
           onOpenVendorMargins={() => handleTabChange('vendors-pack-comm')}
+          onOpenVendorOpcodes={(v) => {
+            setSelectedOpcodeVendorId(v?.id || null);
+            handleTabChange('vendors-opcodes');
+          }}
           onDataUpdated={() => loadAll(true)}
+          onBanner={setBanner}
+        />
+      )}
+
+      {activeTab === 'vendors-opcodes' && (
+        <AdminVendorOpcodesSection
+          vendors={vendors}
+          initialVendorId={selectedOpcodeVendorId}
           onBanner={setBanner}
         />
       )}
@@ -1626,175 +1672,15 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {vendorModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
-            <h3 className="text-lg font-bold text-slate-900">
-              {editingVendorId ? 'Edit Vendor' : 'Add New Vendor'}
-            </h3>
-            <form onSubmit={handleVendorSubmit} className="mt-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={vendorForm.name}
-                    onChange={(e) => setVendorForm({ ...vendorForm, name: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Priority (1 = highest)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={vendorForm.priority}
-                    onChange={(e) => setVendorForm({ ...vendorForm, priority: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">API URL</label>
-                <input
-                  type="text"
-                  required
-                  value={vendorForm.api_url}
-                  onChange={(e) => setVendorForm({ ...vendorForm, api_url: e.target.value })}
-                  placeholder="http://127.0.0.1:5001/api/supplier/recharge"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Status Check URL (optional)
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.status_check_url}
-                  onChange={(e) =>
-                    setVendorForm({ ...vendorForm, status_check_url: e.target.value })
-                  }
-                  placeholder="http://127.0.0.1:5001/api/supplier/status"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Balance Check API URL (optional)
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.balance_check_url}
-                  onChange={(e) =>
-                    setVendorForm({ ...vendorForm, balance_check_url: e.target.value })
-                  }
-                  placeholder="http://127.0.0.1:5001/api/supplier/balance"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Complaint API URL (optional auto-forward)
-                </label>
-                <input
-                  type="text"
-                  value={vendorForm.complaint_api_url}
-                  onChange={(e) =>
-                    setVendorForm({ ...vendorForm, complaint_api_url: e.target.value })
-                  }
-                  placeholder="http://127.0.0.1:5001/api/supplier/complaint"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Low Balance Alert (INR)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={vendorForm.low_bal_alert}
-                    onChange={(e) =>
-                      setVendorForm({ ...vendorForm, low_bal_alert: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Remark (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={vendorForm.remark}
-                    onChange={(e) => setVendorForm({ ...vendorForm, remark: e.target.value })}
-                    placeholder="Supplier account note"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    API Key (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={vendorForm.api_key}
-                    onChange={(e) => setVendorForm({ ...vendorForm, api_key: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    WhatsApp Number (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={vendorForm.whatsapp_number}
-                    onChange={(e) =>
-                      setVendorForm({ ...vendorForm, whatsapp_number: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 pt-1">
-                <input
-                  type="checkbox"
-                  checked={vendorForm.is_active}
-                  onChange={(e) => setVendorForm({ ...vendorForm, is_active: e.target.checked })}
-                  className="rounded border-slate-300 text-indigo-600"
-                />
-                Active vendor
-              </label>
-              <div className="flex justify-end gap-2 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setVendorModalOpen(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={vendorSaving}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {vendorSaving ? 'Saving...' : 'Save Vendor'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AdminVendorEditModal
+        open={vendorModalOpen}
+        editingVendorId={editingVendorId}
+        vendorForm={vendorForm}
+        setVendorForm={setVendorForm}
+        saving={vendorSaving}
+        onClose={() => setVendorModalOpen(false)}
+        onSubmit={handleVendorSubmit}
+      />
       <AdminAiChatbox
         alertBadgeCount={
           highRiskAuditCount +

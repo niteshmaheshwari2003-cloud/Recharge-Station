@@ -1,6 +1,6 @@
-const axios = require('axios');
 const pool = require('../config/db');
 const { getActivePrimaryVendor, resolveVendorUrl } = require('./vendorService');
+const { executeDynamicVendorHttp } = require('./vendorExecutionService');
 const {
   normalizeCallbackStatus,
   handleVendorCallbackUpdate,
@@ -10,9 +10,9 @@ const FALLBACK_SUPPLIER_STATUS_URL =
   process.env.SUPPLIER_STATUS_URL || 'http://127.0.0.1:5001/api/supplier/status';
 
 /**
- * Query a transaction's assigned vendor status endpoint, normalize to SUCCESS / FAILED / PENDING,
- * and settle via the shared atomic vendor callback handler (with wallet refund on FAILED and
- * auto-resolution of linked PENDING complaints).
+ * Query a transaction's assigned vendor status endpoint (supporting dynamic placeholders,
+ * GET/POST, JSON/XML/TEXT), normalize to SUCCESS / FAILED / PENDING,
+ * and settle via the shared atomic vendor callback handler.
  */
 async function checkVendorTransactionStatus(transaction, options = {}) {
   const source = options.source || 'auto';
@@ -21,7 +21,7 @@ async function checkVendorTransactionStatus(transaction, options = {}) {
 
   if (transaction?.vendor_id) {
     const [vendorRows] = await pool.execute(
-      `SELECT id, name, vendor_code, api_url, status_check_url, api_key
+      `SELECT *
        FROM vendors
        WHERE id = ?
        LIMIT 1`,
@@ -37,23 +37,29 @@ async function checkVendorTransactionStatus(transaction, options = {}) {
   const statusUrl = vendor?.status_check_url
     ? resolveVendorUrl(vendor.status_check_url, '/api/supplier/status')
     : FALLBACK_SUPPLIER_STATUS_URL;
-  const headers = vendor?.api_key ? { 'x-api-key': vendor.api_key } : undefined;
 
   const orderId = transaction.our_txn_id || transaction.txn_id;
-  const response = await axios.get(statusUrl, {
-    params: {
+  const { parsed } = await executeDynamicVendorHttp({
+    vendor: vendor || {},
+    urlTemplate: statusUrl,
+    defaultPath: '/api/supplier/status',
+    method: vendor?.status_method || 'GET',
+    responseType: vendor?.status_response_type || 'JSON',
+    postParamsTemplate: vendor?.status_post_params || '',
+    txn: transaction,
+    timeoutMs: 15000,
+    legacyJsonPayload: {
       order_id: orderId,
       txn_id: transaction.txn_id,
+      client_txn_id: orderId,
       vendor_txn_id: transaction.vendor_txn_id || undefined,
     },
-    headers,
-    timeout: 15000,
   });
 
-  const normalizedStatus = normalizeCallbackStatus(response.data?.status) || 'PENDING';
-  const opTxnId = response.data?.op_txn_id || response.data?.op_ref_id || null;
-  const vendorTxnId = response.data?.vendor_txn_id || response.data?.op_ref_id || null;
-  const rawMessage = response.data?.message || JSON.stringify(response.data || {});
+  const normalizedStatus = normalizeCallbackStatus(parsed?.status) || 'PENDING';
+  const opTxnId = parsed?.opRefId || null;
+  const vendorTxnId = parsed?.vendorTxnId || opTxnId || null;
+  const rawMessage = parsed?.rawText || parsed?.message || '';
 
   const outcome = await handleVendorCallbackUpdate({
     txnIdentifier: transaction.txn_id,

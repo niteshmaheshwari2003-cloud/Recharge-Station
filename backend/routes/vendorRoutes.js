@@ -3,7 +3,13 @@ const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { seedVendorOperatorMargins } = require('../services/routingService');
-const { resolveVendorUrl, ensureDemoLiveVendor } = require('../services/vendorService');
+const {
+  resolveVendorUrl,
+  ensureVendorConfigSchema,
+  seedDefaultVendorOpcodes,
+  ensureDemoLiveVendor,
+} = require('../services/vendorService');
+const { executeDynamicVendorHttp } = require('../services/vendorExecutionService');
 const { emitStockUpdated } = require('../services/socketService');
 
 const router = express.Router();
@@ -11,8 +17,11 @@ const router = express.Router();
 router.use(verifyToken, requireAdmin);
 
 const VENDOR_SELECT_COLUMNS = `
-  id, name, api_url, status_check_url, balance_check_url, complaint_api_url,
-  api_key, priority, is_active, remark,
+  id, vendor_code, name, vendor_type, login_id, api_password, api_token, min_amount,
+  api_url, recharge_method, recharge_response_type, recharge_post_params,
+  status_check_url, status_method, status_response_type, status_post_params,
+  balance_check_url, balance_method, balance_response_type, balance_post_params,
+  complaint_api_url, api_key, priority, is_active, remark,
   balance_inr, v_bal_inr, credit_bal, low_bal_alert, vendor_balance,
   whatsapp_number, created_at, updated_at
 `;
@@ -38,6 +47,21 @@ function normalizeOptionalString(value, maxLen = 512) {
   return trimmed === '' ? null : trimmed.slice(0, maxLen);
 }
 
+function normalizeHttpMethod(val, fallback = 'POST') {
+  const m = String(val || fallback).trim().toUpperCase();
+  return m === 'GET' || m === 'POST' ? m : fallback;
+}
+
+function normalizeResponseType(val, fallback = 'JSON') {
+  const r = String(val || fallback).trim().toUpperCase();
+  return r === 'JSON' || r === 'XML' || r === 'TEXT' ? r : fallback;
+}
+
+function normalizeVendorType(val, fallback = 'WebApi') {
+  const v = String(val || fallback).trim().toLowerCase();
+  return v === 'demo' ? 'Demo' : 'WebApi';
+}
+
 function formatVendor(row) {
   const balanceInr = round2(row.balance_inr);
   const vBalInr = round2(row.v_bal_inr);
@@ -45,10 +69,25 @@ function formatVendor(row) {
   const lowBalAlert = round2(row.low_bal_alert);
   return {
     id: row.id,
+    vendor_code: row.vendor_code || null,
     name: row.name,
+    vendor_type: row.vendor_type || 'WebApi',
+    login_id: row.login_id || '',
+    api_password: row.api_password || '',
+    api_token: row.api_token || '',
+    min_amount: round2(row.min_amount),
     api_url: row.api_url,
+    recharge_method: row.recharge_method || 'POST',
+    recharge_response_type: row.recharge_response_type || 'JSON',
+    recharge_post_params: row.recharge_post_params || '',
     status_check_url: row.status_check_url,
+    status_method: row.status_method || 'GET',
+    status_response_type: row.status_response_type || 'JSON',
+    status_post_params: row.status_post_params || '',
     balance_check_url: row.balance_check_url || null,
+    balance_method: row.balance_method || 'GET',
+    balance_response_type: row.balance_response_type || 'JSON',
+    balance_post_params: row.balance_post_params || '',
     complaint_api_url: row.complaint_api_url || null,
     api_key: row.api_key,
     priority: Number(row.priority),
@@ -349,10 +388,25 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/', async (req, res) => {
+  await ensureVendorConfigSchema();
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const vendorType = normalizeVendorType(req.body?.vendor_type, 'WebApi');
+  const loginId = normalizeOptionalString(req.body?.login_id, 150);
+  const apiPassword = normalizeOptionalString(req.body?.api_password, 255);
+  const apiToken = normalizeOptionalString(req.body?.api_token, 255);
+  const minAmount = Math.max(0, round2(req.body?.min_amount));
   const apiUrl = typeof req.body?.api_url === 'string' ? req.body.api_url.trim() : '';
+  const rechargeMethod = normalizeHttpMethod(req.body?.recharge_method, 'POST');
+  const rechargeResponseType = normalizeResponseType(req.body?.recharge_response_type, 'JSON');
+  const rechargePostParams = normalizeOptionalString(req.body?.recharge_post_params, 2000);
   const statusCheckUrl = normalizeOptionalString(req.body?.status_check_url);
+  const statusMethod = normalizeHttpMethod(req.body?.status_method, 'GET');
+  const statusResponseType = normalizeResponseType(req.body?.status_response_type, 'JSON');
+  const statusPostParams = normalizeOptionalString(req.body?.status_post_params, 2000);
   const balanceCheckUrl = normalizeOptionalString(req.body?.balance_check_url);
+  const balanceMethod = normalizeHttpMethod(req.body?.balance_method, 'GET');
+  const balanceResponseType = normalizeResponseType(req.body?.balance_response_type, 'JSON');
+  const balancePostParams = normalizeOptionalString(req.body?.balance_post_params, 2000);
   const complaintApiUrl = normalizeOptionalString(req.body?.complaint_api_url);
   const apiKey = normalizeOptionalString(req.body?.api_key, 255);
   const whatsappNumber = normalizeOptionalString(req.body?.whatsapp_number, 32);
@@ -366,22 +420,39 @@ router.post('/', async (req, res) => {
   if (!name || !apiUrl || !Number.isInteger(priority) || priority < 1) {
     return res.status(400).json({
       status: 'ERROR',
-      message: 'Valid name, api_url, and positive integer priority are required',
+      message: 'Valid name, RechargeRequest API URL, and positive integer priority are required',
     });
   }
 
   try {
     const [insertResult] = await pool.execute(
       `INSERT INTO vendors (
-         name, api_url, status_check_url, balance_check_url, complaint_api_url,
-         api_key, priority, is_active, remark, low_bal_alert, whatsapp_number
+         name, vendor_type, login_id, api_password, api_token, min_amount,
+         api_url, recharge_method, recharge_response_type, recharge_post_params,
+         status_check_url, status_method, status_response_type, status_post_params,
+         balance_check_url, balance_method, balance_response_type, balance_post_params,
+         complaint_api_url, api_key, priority, is_active, remark, low_bal_alert, whatsapp_number
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         name,
+        vendorType,
+        loginId,
+        apiPassword,
+        apiToken,
+        minAmount,
         apiUrl,
+        rechargeMethod,
+        rechargeResponseType,
+        rechargePostParams,
         statusCheckUrl,
+        statusMethod,
+        statusResponseType,
+        statusPostParams,
         balanceCheckUrl,
+        balanceMethod,
+        balanceResponseType,
+        balancePostParams,
         complaintApiUrl,
         apiKey,
         priority,
@@ -393,6 +464,7 @@ router.post('/', async (req, res) => {
     );
 
     await seedVendorOperatorMargins(insertResult.insertId);
+    await seedDefaultVendorOpcodes(insertResult.insertId);
 
     const [rows] = await pool.execute(
       `SELECT ${VENDOR_SELECT_COLUMNS}
@@ -436,19 +508,76 @@ router.put('/:id', async (req, res) => {
       });
     }
 
+    await ensureVendorConfigSchema();
     const current = existingRows[0];
     const name =
       req.body?.name !== undefined ? String(req.body.name).trim() : current.name;
+    const vendorType =
+      req.body?.vendor_type !== undefined
+        ? normalizeVendorType(req.body.vendor_type, current.vendor_type || 'WebApi')
+        : current.vendor_type || 'WebApi';
+    const loginId =
+      req.body?.login_id !== undefined
+        ? normalizeOptionalString(req.body.login_id, 150)
+        : current.login_id;
+    const apiPassword =
+      req.body?.api_password !== undefined
+        ? normalizeOptionalString(req.body.api_password, 255)
+        : current.api_password;
+    const apiToken =
+      req.body?.api_token !== undefined
+        ? normalizeOptionalString(req.body.api_token, 255)
+        : current.api_token;
+    const minAmount =
+      req.body?.min_amount !== undefined
+        ? Math.max(0, round2(req.body.min_amount))
+        : round2(current.min_amount);
     const apiUrl =
       req.body?.api_url !== undefined ? String(req.body.api_url).trim() : current.api_url;
+    const rechargeMethod =
+      req.body?.recharge_method !== undefined
+        ? normalizeHttpMethod(req.body.recharge_method, current.recharge_method || 'POST')
+        : current.recharge_method || 'POST';
+    const rechargeResponseType =
+      req.body?.recharge_response_type !== undefined
+        ? normalizeResponseType(req.body.recharge_response_type, current.recharge_response_type || 'JSON')
+        : current.recharge_response_type || 'JSON';
+    const rechargePostParams =
+      req.body?.recharge_post_params !== undefined
+        ? normalizeOptionalString(req.body.recharge_post_params, 2000)
+        : current.recharge_post_params;
     const statusCheckUrl =
       req.body?.status_check_url !== undefined
         ? normalizeOptionalString(req.body.status_check_url)
         : current.status_check_url;
+    const statusMethod =
+      req.body?.status_method !== undefined
+        ? normalizeHttpMethod(req.body.status_method, current.status_method || 'GET')
+        : current.status_method || 'GET';
+    const statusResponseType =
+      req.body?.status_response_type !== undefined
+        ? normalizeResponseType(req.body.status_response_type, current.status_response_type || 'JSON')
+        : current.status_response_type || 'JSON';
+    const statusPostParams =
+      req.body?.status_post_params !== undefined
+        ? normalizeOptionalString(req.body.status_post_params, 2000)
+        : current.status_post_params;
     const balanceCheckUrl =
       req.body?.balance_check_url !== undefined
         ? normalizeOptionalString(req.body.balance_check_url)
         : current.balance_check_url;
+    const balanceMethod =
+      req.body?.balance_method !== undefined
+        ? normalizeHttpMethod(req.body.balance_method, current.balance_method || 'GET')
+        : current.balance_method || 'GET';
+    const balanceResponseType =
+      req.body?.balance_response_type !== undefined
+        ? normalizeResponseType(req.body.balance_response_type, current.balance_response_type || 'JSON')
+        : current.balance_response_type || 'JSON';
+    const balancePostParams =
+      req.body?.balance_post_params !== undefined
+        ? normalizeOptionalString(req.body.balance_post_params, 2000)
+        : current.balance_post_params;
     const complaintApiUrl =
       req.body?.complaint_api_url !== undefined
         ? normalizeOptionalString(req.body.complaint_api_url)
@@ -481,21 +610,38 @@ router.put('/:id', async (req, res) => {
     if (!name || !apiUrl || !Number.isInteger(priority) || priority < 1) {
       return res.status(400).json({
         status: 'ERROR',
-        message: 'Valid name, api_url, and positive integer priority are required',
+        message: 'Valid name, RechargeRequest API URL, and positive integer priority are required',
       });
     }
 
     await pool.execute(
       `UPDATE vendors
-       SET name = ?, api_url = ?, status_check_url = ?, balance_check_url = ?,
+       SET name = ?, vendor_type = ?, login_id = ?, api_password = ?, api_token = ?, min_amount = ?,
+           api_url = ?, recharge_method = ?, recharge_response_type = ?, recharge_post_params = ?,
+           status_check_url = ?, status_method = ?, status_response_type = ?, status_post_params = ?,
+           balance_check_url = ?, balance_method = ?, balance_response_type = ?, balance_post_params = ?,
            complaint_api_url = ?, api_key = ?, priority = ?, is_active = ?,
            remark = ?, low_bal_alert = ?, whatsapp_number = ?
        WHERE id = ?`,
       [
         name,
+        vendorType,
+        loginId,
+        apiPassword,
+        apiToken,
+        minAmount,
         apiUrl,
+        rechargeMethod,
+        rechargeResponseType,
+        rechargePostParams,
         statusCheckUrl,
+        statusMethod,
+        statusResponseType,
+        statusPostParams,
         balanceCheckUrl,
+        balanceMethod,
+        balanceResponseType,
+        balancePostParams,
         complaintApiUrl,
         apiKey,
         priority,
@@ -659,14 +805,19 @@ router.post('/:id/refresh-balance', async (req, res) => {
 
     const vendor = rows[0];
     const balanceUrl = resolveVendorBalanceUrl(vendor);
-    const headers = vendor.api_key ? { 'x-api-key': vendor.api_key } : undefined;
+    const { parsed } = await executeDynamicVendorHttp({
+      vendor,
+      urlTemplate: balanceUrl,
+      defaultPath: '/api/supplier/balance',
+      method: vendor.balance_method || 'GET',
+      responseType: vendor.balance_response_type || 'JSON',
+      postParamsTemplate: vendor.balance_post_params || '',
+      txn: {},
+      timeoutMs: 8000,
+    });
+    const numericBal = Number(parsed?.balance);
 
-    const response = await axios.get(balanceUrl, { headers, timeout: 8000 });
-    const rawBal =
-      response.data?.balance ?? response.data?.v_bal_inr ?? response.data?.wallet_balance;
-    const numericBal = Number(rawBal);
-
-    if (!Number.isFinite(numericBal)) {
+    if (!Number.isFinite(numericBal) || parsed?.balance === null) {
       return res.status(502).json({
         status: 'ERROR',
         message: 'Vendor balance API returned a non-numeric balance',
@@ -697,6 +848,112 @@ router.post('/:id/refresh-balance', async (req, res) => {
       status: 'ERROR',
       message: `Failed to fetch live balance from vendor API: ${err.message}`,
     });
+  }
+});
+
+// =========================================================================
+// VENDOR OPCODE MAPPING ([OOO]) ENDPOINTS
+// =========================================================================
+
+router.get('/:id/opcodes', async (req, res) => {
+  const vendorId = Number(req.params.id);
+  if (!Number.isInteger(vendorId) || vendorId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid vendor ID is required' });
+  }
+
+  try {
+    await ensureVendorConfigSchema();
+    const [vendorRows] = await pool.execute('SELECT id, name FROM vendors WHERE id = ? LIMIT 1', [
+      vendorId,
+    ]);
+    if (vendorRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Vendor not found' });
+    }
+
+    const [existing] = await pool.execute(
+      `SELECT id, vendor_id, operator_code, vendor_opcode, is_active, updated_at
+       FROM vendor_operator_codes
+       WHERE vendor_id = ?
+       ORDER BY id ASC`,
+      [vendorId]
+    );
+
+    if (existing.length === 0) {
+      await seedDefaultVendorOpcodes(vendorId);
+    }
+
+    const [rows] = await pool.execute(
+      `SELECT id, vendor_id, operator_code, vendor_opcode, is_active, updated_at
+       FROM vendor_operator_codes
+       WHERE vendor_id = ?
+       ORDER BY id ASC`,
+      [vendorId]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      vendor: vendorRows[0],
+      opcodes: rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })),
+    });
+  } catch (err) {
+    console.error('Get vendor opcodes error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/:id/opcodes', async (req, res) => {
+  const vendorId = Number(req.params.id);
+  if (!Number.isInteger(vendorId) || vendorId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid vendor ID is required' });
+  }
+
+  const mappings = Array.isArray(req.body?.mappings) ? req.body.mappings : [];
+  if (mappings.length === 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'mappings array is required' });
+  }
+
+  try {
+    await ensureVendorConfigSchema();
+    const [vendorRows] = await pool.execute('SELECT id, name FROM vendors WHERE id = ? LIMIT 1', [
+      vendorId,
+    ]);
+    if (vendorRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Vendor not found' });
+    }
+
+    for (const item of mappings) {
+      const opCode = String(item?.operator_code || '').trim().toUpperCase().slice(0, 50);
+      const vendorOpcode = String(item?.vendor_opcode || '').trim().slice(0, 64);
+      const isActive = item?.is_active === false || Number(item?.is_active) === 0 ? 0 : 1;
+      if (!opCode || !vendorOpcode) continue;
+
+      await pool.execute(
+        `INSERT INTO vendor_operator_codes (vendor_id, operator_code, vendor_opcode, is_active)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           vendor_opcode = VALUES(vendor_opcode),
+           is_active = VALUES(is_active),
+           updated_at = CURRENT_TIMESTAMP`,
+        [vendorId, opCode, vendorOpcode, isActive]
+      );
+    }
+
+    const [rows] = await pool.execute(
+      `SELECT id, vendor_id, operator_code, vendor_opcode, is_active, updated_at
+       FROM vendor_operator_codes
+       WHERE vendor_id = ?
+       ORDER BY id ASC`,
+      [vendorId]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      message: `Saved ${rows.length} operator code mapping(s) for ${vendorRows[0].name}`,
+      opcodes: rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })),
+    });
+  } catch (err) {
+    console.error('Update vendor opcodes error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 
