@@ -204,12 +204,12 @@ export default function RetailerRechargeReportSection({ onBanner }) {
           />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1">Txn ID</label>
+          <label className="block text-xs font-semibold text-slate-600 mb-1">Txn ID / Client ID</label>
           <input
             type="text"
             value={draftFilters.txn_id}
             onChange={(e) => setDraftFilters((f) => ({ ...f, txn_id: e.target.value }))}
-            placeholder="TXN / OpRef"
+            placeholder="TXN / Client ID / OpRef"
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
           />
         </div>
@@ -275,6 +275,7 @@ export default function RetailerRechargeReportSection({ onBanner }) {
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Txn ID</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Client ID</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Date/Time</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Mobile</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Operator</th>
@@ -293,6 +294,9 @@ export default function RetailerRechargeReportSection({ onBanner }) {
                   <tr key={txn.txn_id} className="hover:bg-slate-50">
                     <td className="px-3 py-2.5 font-mono font-semibold text-slate-800 whitespace-nowrap">
                       {txn.our_txn_id || txn.txn_id}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-slate-600 whitespace-nowrap">
+                      {txn.client_txn_id || txn.user_req_id || '-'}
                     </td>
                     <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
                       {formatDateTime(txn.req_time || txn.created_at)}

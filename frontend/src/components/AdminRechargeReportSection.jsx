@@ -19,6 +19,7 @@ const INITIAL_FILTERS = {
   operator: 'ALL',
   circle: 'ALL',
   txn_id: '',
+  client_txn_id: '',
   op_ref_id: '',
   status: 'ALL',
   user_id: '',
@@ -97,6 +98,7 @@ export default function AdminRechargeReportSection({
     if (filters.operator && filters.operator !== 'ALL') params.operator = filters.operator;
     if (filters.circle && filters.circle !== 'ALL') params.circle = filters.circle;
     if (filters.txn_id.trim()) params.txn_id = filters.txn_id.trim();
+    if (filters.client_txn_id.trim()) params.client_txn_id = filters.client_txn_id.trim();
     if (filters.op_ref_id.trim()) params.op_ref_id = filters.op_ref_id.trim();
     if (filters.status && filters.status !== 'ALL') params.status = filters.status;
     if (filters.user_id) params.user_id = filters.user_id;
@@ -547,7 +549,18 @@ export default function AdminRechargeReportSection({
                 type="text"
                 value={draftFilters.txn_id}
                 onChange={(e) => setDraftFilters((f) => ({ ...f, txn_id: e.target.value }))}
-                placeholder="TXN..."
+                placeholder="TXN / OurTxnId / Client ID..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Client ID</label>
+              <input
+                type="text"
+                value={draftFilters.client_txn_id}
+                onChange={(e) => setDraftFilters((f) => ({ ...f, client_txn_id: e.target.value }))}
+                placeholder="Partner Client / Req ID..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
               />
             </div>
@@ -698,6 +711,7 @@ export default function AdminRechargeReportSection({
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">StatusMsg</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Circle</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">OurTxnId</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Client ID</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">
                     Vendor Txn ID
                   </th>
@@ -936,6 +950,9 @@ export default function AdminRechargeReportSection({
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap">
                         {txn.our_txn_id || '-'}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-600 whitespace-nowrap">
+                        {txn.client_txn_id || txn.user_req_id || '-'}
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-600 whitespace-nowrap">
                         {txn.vendor_txn_id || '-'}

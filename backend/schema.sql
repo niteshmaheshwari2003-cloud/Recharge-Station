@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   vendor_txn_id VARCHAR(64) NULL,
   op_txn_id VARCHAR(64) NULL,
   user_req_id VARCHAR(64) NULL,
+  client_txn_id VARCHAR(100) NULL,
+  INDEX idx_txn_user_client_id (user_id, client_txn_id),
   status_check_count INT NOT NULL DEFAULT 0,
   last_status_check_at DATETIME NULL,
   manual_review_required TINYINT(1) NOT NULL DEFAULT 0,

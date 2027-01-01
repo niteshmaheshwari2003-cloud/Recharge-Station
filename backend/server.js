@@ -206,6 +206,15 @@ async function handleRechargeSubmit(req, res) {
       });
     }
 
+    const rawClientTxnId =
+      req.body?.client_txn_id ??
+      req.body?.client_id ??
+      req.body?.client_req_id ??
+      req.body?.req_id ??
+      req.body?.requester_txn_id ??
+      req.body?.user_req_id ??
+      null;
+
     const outcome = await executeRechargeRequest({
       userId: user.id,
       isUserActive: Boolean(user.is_active),
@@ -216,7 +225,8 @@ async function handleRechargeSubmit(req, res) {
       operator,
       circle: req.body?.circle || null,
       amount,
-      userReqId: req.body?.user_req_id || null,
+      userReqId: rawClientTxnId,
+      clientTxnId: rawClientTxnId,
     });
 
     return res.status(202).json({
@@ -275,7 +285,7 @@ app.get('/api/v1/transactions', verifyToken, requireKycApproved, async (req, res
     const query = `
       SELECT id, txn_id, user_id, mobile, operator, circle, amount, status, op_ref_id,
              req_time, res_time, status_msg, our_txn_id, vendor_txn_id, op_txn_id,
-             user_req_id, resend_count, resend_time, resend_by, created_at, updated_at
+             user_req_id, client_txn_id, resend_count, resend_time, resend_by, created_at, updated_at
       FROM transactions
       WHERE user_id = ?
       ${statusWhere}
@@ -291,6 +301,7 @@ app.get('/api/v1/transactions', verifyToken, requireKycApproved, async (req, res
         const rawStatus = String(row.status || '').toUpperCase();
         return {
           ...row,
+          client_txn_id: row.client_txn_id || row.user_req_id || null,
           status: !isAdminUser && rawStatus === 'ACCEPTED' ? 'PENDING' : row.status,
           amount: Number(row.amount),
         };

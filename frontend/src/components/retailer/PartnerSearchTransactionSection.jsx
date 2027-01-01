@@ -168,7 +168,7 @@ export default function PartnerSearchTransactionSection({
               type="text"
               value={draftFilters.txn_id}
               onChange={(e) => setDraftFilters((f) => ({ ...f, txn_id: e.target.value }))}
-              placeholder="TXN / Order / UTR..."
+              placeholder="TXN / Order / Client ID / UTR..."
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
             />
           </div>
@@ -274,6 +274,7 @@ export default function PartnerSearchTransactionSection({
               <tr>
                 <th className="px-4 py-3 text-left font-semibold">Date/Time</th>
                 <th className="px-4 py-3 text-left font-semibold">Txn ID</th>
+                <th className="px-4 py-3 text-left font-semibold">Client ID</th>
                 <th className="px-4 py-3 text-left font-semibold">Number</th>
                 <th className="px-4 py-3 text-left font-semibold">Operator</th>
                 <th className="px-4 py-3 text-right font-semibold">Amount</th>
@@ -317,6 +318,9 @@ export default function PartnerSearchTransactionSection({
                         {row.our_txn_id && row.our_txn_id !== row.txn_id && (
                           <div className="text-[10px] text-slate-500">Order: {row.our_txn_id}</div>
                         )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
+                        {row.client_txn_id || row.user_req_id || '-'}
                       </td>
                       <td className="px-4 py-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
                         {row.mobile}
@@ -449,7 +453,8 @@ export default function PartnerSearchTransactionSection({
             <dl className="mt-4 divide-y divide-slate-100 text-xs">
               {[
                 ['Transaction ID', receiptTxn.txn_id],
-                ['Order / Req ID', receiptTxn.user_req_id || receiptTxn.our_txn_id || '-'],
+                ['Client ID', receiptTxn.client_txn_id || receiptTxn.user_req_id || '-'],
+                ['Order / Req ID', receiptTxn.our_txn_id || receiptTxn.user_req_id || '-'],
                 ['Date & Time', formatDateTime(receiptTxn.req_time || receiptTxn.created_at)],
                 ['Mobile / DTH Number', receiptTxn.mobile],
                 ['Operator', `${receiptTxn.operator}${receiptTxn.circle && receiptTxn.circle !== '-' ? ` (${receiptTxn.circle})` : ''}`],

@@ -42,6 +42,14 @@ async function ensureDispatchColumns() {
         'ALTER TABLE transactions ADD COLUMN last_error TEXT NULL AFTER vendor_request_payload'
       );
     }
+    if (!existing.has('client_txn_id')) {
+      await pool.execute(
+        'ALTER TABLE transactions ADD COLUMN client_txn_id VARCHAR(100) NULL AFTER user_req_id'
+      );
+      await pool
+        .execute('CREATE INDEX idx_txn_user_client_id ON transactions (user_id, client_txn_id)')
+        .catch(() => {});
+    }
 
     const statusCol = cols.find((c) => String(c.Field).toLowerCase() === 'status');
     const statusType = String(statusCol?.Type || '').toUpperCase();

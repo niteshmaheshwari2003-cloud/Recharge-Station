@@ -137,17 +137,34 @@ function buildRechargeFilters(userId, query) {
       : '';
   if (txnId) {
     conditions.push(
-      '(t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
+      '(t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.client_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
     );
-    params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
+    params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
+  }
+
+  const clientTxnId =
+    typeof (query.client_txn_id ?? query.client_id ?? query.req_id ?? query.requester_txn_id) === 'string'
+      ? String(query.client_txn_id ?? query.client_id ?? query.req_id ?? query.requester_txn_id).trim()
+      : '';
+  if (clientTxnId) {
+    conditions.push('(t.client_txn_id LIKE ? OR t.user_req_id LIKE ?)');
+    params.push(`%${clientTxnId}%`, `%${clientTxnId}%`);
   }
 
   const search = typeof query.search === 'string' ? query.search.trim() : '';
   if (search) {
     conditions.push(
-      '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
+      '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.client_txn_id LIKE ? OR t.user_req_id LIKE ? OR t.op_ref_id LIKE ? OR t.op_txn_id LIKE ?)'
     );
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    params.push(
+      `%${search}%`,
+      `%${search}%`,
+      `%${search}%`,
+      `%${search}%`,
+      `%${search}%`,
+      `%${search}%`,
+      `%${search}%`
+    );
   }
 
   return {
@@ -172,6 +189,7 @@ function formatRechargeRow(row) {
     id: row.id,
     txn_id: row.txn_id,
     our_txn_id: row.our_txn_id || row.txn_id,
+    client_txn_id: row.client_txn_id || row.user_req_id || null,
     req_time: row.req_time || row.created_at,
     res_time: row.res_time || null,
     created_at: row.created_at,
@@ -216,7 +234,7 @@ router.get('/transactions/search', async (req, res) => {
         filter.params
       ),
       pool.query(
-        `SELECT t.id, t.txn_id, t.our_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
+        `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
                 t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
                 t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
                 (SELECT wl.opening_balance
@@ -301,7 +319,7 @@ router.get('/reports/recharges', async (req, res) => {
         filter.params
       ),
       pool.query(
-        `SELECT t.id, t.txn_id, t.our_txn_id, t.req_time, t.res_time, t.created_at,
+        `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
                 t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
                 t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
                 (SELECT wl.opening_balance
@@ -354,7 +372,7 @@ router.get('/reports/recharges/export', async (req, res) => {
 
   try {
     const [rows] = await pool.query(
-      `SELECT t.id, t.txn_id, t.our_txn_id, t.req_time, t.res_time, t.created_at,
+      `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
               t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
               t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
               (SELECT wl.opening_balance
@@ -374,6 +392,7 @@ router.get('/reports/recharges/export', async (req, res) => {
 
     const headers = [
       'Txn ID',
+      'Client ID',
       'Date/Time (IST)',
       'Mobile',
       'Operator',
@@ -392,6 +411,7 @@ router.get('/reports/recharges/export', async (req, res) => {
       lines.push(
         [
           r.our_txn_id || r.txn_id,
+          r.client_txn_id || '',
           formatIstDateTime(r.req_time || r.created_at),
           r.mobile,
           r.operator,

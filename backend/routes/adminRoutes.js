@@ -965,8 +965,17 @@ function buildTransactionsFilter(query) {
 
   const txnId = typeof query.txn_id === 'string' ? query.txn_id.trim() : '';
   if (txnId) {
-    conditions.push('t.txn_id LIKE ?');
-    params.push(`%${txnId}%`);
+    conditions.push('(t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.client_txn_id LIKE ? OR t.user_req_id LIKE ?)');
+    params.push(`%${txnId}%`, `%${txnId}%`, `%${txnId}%`, `%${txnId}%`);
+  }
+
+  const clientTxnId =
+    typeof (query.client_txn_id ?? query.client_id ?? query.req_id ?? query.requester_txn_id) === 'string'
+      ? String(query.client_txn_id ?? query.client_id ?? query.req_id ?? query.requester_txn_id).trim()
+      : '';
+  if (clientTxnId) {
+    conditions.push('(t.client_txn_id LIKE ? OR t.user_req_id LIKE ?)');
+    params.push(`%${clientTxnId}%`, `%${clientTxnId}%`);
   }
 
   const opRefId = typeof query.op_ref_id === 'string' ? query.op_ref_id.trim() : '';
@@ -993,9 +1002,9 @@ function buildTransactionsFilter(query) {
     } else if (searchBy === 'OP_TXN_ID') {
       conditions.push('(t.op_txn_id LIKE ? OR t.op_ref_id LIKE ?)');
       params.push(`%${search}%`, `%${search}%`);
-    } else if (searchBy === 'USER_REQ_ID') {
-      conditions.push('t.user_req_id LIKE ?');
-      params.push(`%${search}%`);
+    } else if (searchBy === 'USER_REQ_ID' || searchBy === 'CLIENT_TXN_ID') {
+      conditions.push('(t.client_txn_id LIKE ? OR t.user_req_id LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
     } else if (searchBy === 'REC_ID') {
       const recNum = Number(search);
       if (Number.isInteger(recNum) && recNum > 0) {
@@ -1006,9 +1015,10 @@ function buildTransactionsFilter(query) {
       }
     } else {
       conditions.push(
-        '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.vendor_txn_id LIKE ? OR t.op_txn_id LIKE ? OR t.op_ref_id LIKE ? OR t.user_req_id LIKE ? OR CAST(t.id AS CHAR) = ?)'
+        '(t.mobile LIKE ? OR t.txn_id LIKE ? OR t.our_txn_id LIKE ? OR t.vendor_txn_id LIKE ? OR t.op_txn_id LIKE ? OR t.op_ref_id LIKE ? OR t.client_txn_id LIKE ? OR t.user_req_id LIKE ? OR CAST(t.id AS CHAR) = ?)'
       );
       params.push(
+        `%${search}%`,
         `%${search}%`,
         `%${search}%`,
         `%${search}%`,
@@ -1100,7 +1110,7 @@ function escapeCsvCell(value) {
   return str;
 }
 
-router.get('/transactions', async (req, res) => {
+async function handleAdminListTransactions(req, res) {
   const filter = buildTransactionsFilter(req.query);
   if (filter.error) {
     return res.status(400).json({
@@ -1143,7 +1153,7 @@ router.get('/transactions', async (req, res) => {
               t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id,
               t.req_time, t.res_time, t.api_sent_at, t.vendor_request_payload, t.last_error,
               t.status_msg, t.our_txn_id, t.vendor_txn_id,
-              t.op_txn_id, t.user_req_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
+              t.op_txn_id, t.user_req_id, t.client_txn_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
               t.resend_count, t.resend_time, t.resend_by,
               t.updated_by, t.created_at, t.updated_at,
               t.vendor_margin_percent, t.vendor_margin_amount,
@@ -1179,6 +1189,7 @@ router.get('/transactions', async (req, res) => {
         );
         return {
           ...row,
+          client_txn_id: row.client_txn_id || row.user_req_id || null,
           amount: amt,
           user_comm: userComm,
           vendor_comm: vendorComm,
@@ -1201,7 +1212,10 @@ router.get('/transactions', async (req, res) => {
       message: 'Internal server error',
     });
   }
-});
+}
+
+router.get('/transactions', handleAdminListTransactions);
+router.get('/recharges', handleAdminListTransactions);
 
 router.get('/transactions/:id/attempts', async (req, res) => {
   const rawIdentifier = String(req.params.id || '').trim();
@@ -2286,7 +2300,7 @@ router.get('/transactions/export', async (req, res) => {
       `SELECT t.id, t.txn_id, t.user_id, u.name AS user_name, t.mobile, t.operator, t.circle,
               v.name AS vendor_name, t.amount, t.status, t.op_ref_id,
               t.req_time, t.res_time, t.status_msg, t.our_txn_id, t.vendor_txn_id,
-              t.op_txn_id, t.user_req_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
+              t.op_txn_id, t.user_req_id, t.client_txn_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
               t.resend_count, t.resend_time, t.resend_by,
               t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
               t.retailer_comm_amount, t.vendor_margin_amount, t.net_profit_amount
@@ -2316,6 +2330,7 @@ router.get('/transactions/export', async (req, res) => {
       'StatusMsg',
       'Circle',
       'OurTxnId',
+      'Client ID',
       'VendorTxnId',
       'OpTxnId',
       'UserReqId',
@@ -2344,6 +2359,7 @@ router.get('/transactions/export', async (req, res) => {
           row.status_msg || '',
           row.circle || '',
           row.our_txn_id || '',
+          row.client_txn_id || row.user_req_id || '',
           row.vendor_txn_id || '',
           row.op_txn_id || row.op_ref_id || '',
           row.user_req_id || '',

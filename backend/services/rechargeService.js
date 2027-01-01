@@ -36,6 +36,7 @@ async function executeRechargeRequest({
   circle = null,
   amount,
   userReqId = null,
+  clientTxnId = null,
 }) {
   const cleanMobile = String(mobile || '').trim();
   const operatorCode = String(operator || '').trim().toUpperCase();
@@ -111,25 +112,30 @@ async function executeRechargeRequest({
       );
     }
 
-    const cleanUserReqId =
-      typeof userReqId === 'string' && userReqId.trim() !== '' ? userReqId.trim().slice(0, 64) : null;
+    const rawClientRef = clientTxnId ?? userReqId;
+    const cleanClientTxnId =
+      typeof rawClientRef === 'string' && rawClientRef.trim() !== ''
+        ? rawClientRef.trim().slice(0, 100)
+        : null;
+    const cleanUserReqId = cleanClientTxnId ? cleanClientTxnId.slice(0, 64) : null;
 
-    if (cleanUserReqId) {
+    if (cleanClientTxnId) {
       const [existingReqRows] = await pool.execute(
-        `SELECT txn_id, our_txn_id, status
+        `SELECT txn_id, our_txn_id, client_txn_id, user_req_id, status
          FROM transactions
-         WHERE user_id = ? AND user_req_id = ?
+         WHERE user_id = ? AND (client_txn_id = ? OR user_req_id = ?)
          LIMIT 1`,
-        [userId, cleanUserReqId]
+        [userId, cleanClientTxnId, cleanUserReqId]
       );
       if (existingReqRows.length > 0) {
         throw new RechargeRequestError(
           409,
           'DUPLICATE',
-          `Duplicate client_req_id "${cleanUserReqId}"`,
+          `Duplicate client_txn_id "${cleanClientTxnId}"`,
           {
             existing_txn_id: existingReqRows[0].txn_id,
             our_txn_id: existingReqRows[0].our_txn_id,
+            client_txn_id: existingReqRows[0].client_txn_id || existingReqRows[0].user_req_id,
           },
           'DUPLICATE_REQUEST'
         );
@@ -214,8 +220,8 @@ async function executeRechargeRequest({
     const openingBalance = Math.round((closingBalance + cleanAmount) * 100) / 100;
 
     await conn.execute(
-      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, stock_id, status, req_time, our_txn_id, user_req_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?)`,
+      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, stock_id, status, req_time, our_txn_id, user_req_id, client_txn_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
       [
         txnId,
         userId,
@@ -227,6 +233,7 @@ async function executeRechargeRequest({
         stockReservation.stock_id,
         ourTxnId,
         cleanUserReqId,
+        cleanClientTxnId,
       ]
     );
 
@@ -275,6 +282,7 @@ async function executeRechargeRequest({
     return {
       txn_id: txnId,
       our_txn_id: ourTxnId,
+      client_txn_id: cleanClientTxnId,
       user_req_id: cleanUserReqId,
       user_id: userId,
       mobile: cleanMobile,

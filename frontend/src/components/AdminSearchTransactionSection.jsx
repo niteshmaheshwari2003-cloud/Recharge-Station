@@ -12,6 +12,7 @@ const SEARCH_BY_OPTIONS = [
   { value: 'ALL', label: 'All Fields' },
   { value: 'MOBILE', label: 'Mobile / DTH Number' },
   { value: 'TXN_ID', label: 'TxnId / OurTxnId' },
+  { value: 'CLIENT_TXN_ID', label: 'Client ID' },
   { value: 'VENDOR_TXN_ID', label: 'Vendor Txn ID' },
   { value: 'OP_TXN_ID', label: 'OP Txn ID' },
   { value: 'USER_REQ_ID', label: 'UserReqId' },
@@ -230,6 +231,7 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">ReqTime</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">ResTime</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">OurTxnId</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Client ID</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Vendor Txn ID</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">OP Txn ID</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">StatusMsg</th>
@@ -322,6 +324,9 @@ export default function AdminSearchTransactionSection({ onDataUpdated, onBanner 
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap">
                         {txn.our_txn_id || '-'}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-600 whitespace-nowrap">
+                        {txn.client_txn_id || txn.user_req_id || '-'}
                       </td>
                       <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap">
                         {txn.vendor_txn_id || '-'}

@@ -245,9 +245,16 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       : null;
   const parsedAmount = Number(req.body?.amount);
   const amount = Math.round(parsedAmount * 100) / 100;
-  const clientReqId =
-    typeof req.body?.client_req_id === 'string' && req.body.client_req_id.trim() !== ''
-      ? req.body.client_req_id.trim().slice(0, 64)
+  const rawClientTxnId =
+    req.body?.client_txn_id ??
+    req.body?.client_id ??
+    req.body?.client_req_id ??
+    req.body?.req_id ??
+    req.body?.requester_txn_id ??
+    req.body?.user_req_id;
+  const clientTxnId =
+    typeof rawClientTxnId === 'string' && rawClientTxnId.trim() !== ''
+      ? rawClientTxnId.trim().slice(0, 100)
       : null;
 
   if (!MOBILE_NUMBER_REGEX.test(mobile)) {
@@ -290,13 +297,15 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       operator,
       circle,
       amount,
-      userReqId: clientReqId,
+      userReqId: clientTxnId,
+      clientTxnId,
     });
 
     return res.status(202).json({
       status: outcome.status || 'PROCESSING',
       our_txn_id: outcome.our_txn_id,
       txn_id: outcome.txn_id,
+      client_txn_id: outcome.client_txn_id,
       client_req_id: outcome.user_req_id,
       mobile: outcome.mobile,
       operator: outcome.operator,
@@ -323,8 +332,14 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
 });
 
 router.get('/ext/status', verifyApiKey, async (req, res) => {
+  const rawLookupClientId =
+    req.query?.client_txn_id ??
+    req.query?.client_id ??
+    req.query?.client_req_id ??
+    req.query?.req_id ??
+    req.query?.requester_txn_id;
   const clientReqId =
-    typeof req.query?.client_req_id === 'string' ? req.query.client_req_id.trim() : '';
+    typeof rawLookupClientId === 'string' ? rawLookupClientId.trim() : '';
   const ourTxnId =
     typeof req.query?.our_txn_id === 'string' ? req.query.our_txn_id.trim() : '';
   const lookup = clientReqId || ourTxnId;
@@ -332,20 +347,20 @@ router.get('/ext/status', verifyApiKey, async (req, res) => {
   if (!lookup) {
     return sendApiError(res, 400, {
       errorCode: 'MISSING_TXN_IDENTIFIER',
-      message: 'client_req_id or our_txn_id query parameter is required.',
+      message: 'client_txn_id, client_req_id, or our_txn_id query parameter is required.',
     });
   }
 
   try {
     const [rows] = await pool.execute(
-      `SELECT txn_id, our_txn_id, user_req_id, mobile, operator, circle, amount,
+      `SELECT txn_id, our_txn_id, client_txn_id, user_req_id, mobile, operator, circle, amount,
               status, op_txn_id, op_ref_id, status_msg, req_time, res_time, updated_at
        FROM transactions
        WHERE user_id = ?
-         AND (user_req_id = ? OR our_txn_id = ? OR txn_id = ?)
+         AND (client_txn_id = ? OR user_req_id = ? OR our_txn_id = ? OR txn_id = ?)
        ORDER BY id DESC
        LIMIT 1`,
-      [req.apiUser.id, lookup, lookup, lookup]
+      [req.apiUser.id, lookup, lookup, lookup, lookup]
     );
 
     if (rows.length === 0) {
@@ -362,6 +377,7 @@ router.get('/ext/status', verifyApiKey, async (req, res) => {
       status: normalizedStatus,
       our_txn_id: row.our_txn_id || row.txn_id,
       txn_id: row.txn_id,
+      client_txn_id: row.client_txn_id || row.user_req_id || null,
       client_req_id: row.user_req_id || null,
       mobile: row.mobile,
       operator: row.operator,
