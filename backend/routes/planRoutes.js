@@ -13,22 +13,35 @@ const {
 } = require('../services/planService');
 
 const router = express.Router();
+const adminRouter = express.Router();
 
 const csvUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
 });
 
+function parseQueryCircle(rawCircle) {
+  if (typeof rawCircle !== 'string') return 'ALL';
+  let cleaned = rawCircle.trim();
+  if (!cleaned) return 'ALL';
+  if (cleaned.includes('%')) {
+    try {
+      cleaned = decodeURIComponent(cleaned).trim();
+    } catch {
+      // Keep original decoded string from Express if already decoded with literal '%'
+    }
+  }
+  return cleaned || 'ALL';
+}
+
 /**
- * Self-hosted Plans endpoint:
- * GET /api/v1/plans?operator=JIO&circle=ALL
+ * Self-hosted Plans endpoint (mounted at /api/v1/plans and /api/plans):
+ * GET /?operator=JIO&circle=MP+%26+CG
  * Serves from Redis cache and falls back to MySQL operator_plans.
  */
-router.get('/plans', verifyToken, async (req, res) => {
+router.get('/', verifyToken, async (req, res) => {
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : 'ALL';
-  const circle = typeof req.query.circle === 'string' && req.query.circle.trim()
-    ? req.query.circle.trim()
-    : 'ALL';
+  const circle = parseQueryCircle(req.query.circle);
 
   try {
     const data = await getOperatorPlans({ operator, circle });
@@ -42,9 +55,9 @@ router.get('/plans', verifyToken, async (req, res) => {
   }
 });
 
-router.get('/plans/browse', verifyToken, requireKycApproved, async (req, res) => {
+router.get('/browse', verifyToken, requireKycApproved, async (req, res) => {
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : '';
-  const circle = typeof req.query.circle === 'string' ? req.query.circle.trim() : 'ALL';
+  const circle = parseQueryCircle(req.query.circle);
 
   if (!operator) {
     return res.status(400).json({
@@ -65,7 +78,7 @@ router.get('/plans/browse', verifyToken, requireKycApproved, async (req, res) =>
   }
 });
 
-router.get('/plans/roffer', verifyToken, requireKycApproved, async (req, res) => {
+router.get('/roffer', verifyToken, requireKycApproved, async (req, res) => {
   const mobile = typeof req.query.mobile === 'string' ? req.query.mobile.trim() : '';
   const operator = typeof req.query.operator === 'string' ? req.query.operator.trim() : '';
 
@@ -89,14 +102,14 @@ router.get('/plans/roffer', verifyToken, requireKycApproved, async (req, res) =>
 });
 
 // =========================================================================
-// ADMIN CRUD & BULK CSV PLAN MANAGEMENT
+// ADMIN CRUD & BULK CSV PLAN MANAGEMENT (mounted at /api/v1/admin/plans)
 // =========================================================================
 
-router.get('/admin/plans', verifyToken, requireAdmin, async (req, res) => {
+adminRouter.get('/', verifyToken, requireAdmin, async (req, res) => {
   try {
     const plans = await listAdminPlans({
       operator: typeof req.query.operator === 'string' ? req.query.operator : '',
-      circle: typeof req.query.circle === 'string' ? req.query.circle : '',
+      circle: typeof req.query.circle === 'string' ? parseQueryCircle(req.query.circle) : '',
       category: typeof req.query.category === 'string' ? req.query.category : '',
       isActive: req.query.is_active,
       search: typeof req.query.search === 'string' ? req.query.search : '',
@@ -112,7 +125,7 @@ router.get('/admin/plans', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/admin/plans', verifyToken, requireAdmin, async (req, res) => {
+adminRouter.post('/', verifyToken, requireAdmin, async (req, res) => {
   try {
     const plan = await createAdminPlan(req.body || {});
     return res.status(201).json({
@@ -126,7 +139,7 @@ router.post('/admin/plans', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.put('/admin/plans/:id', verifyToken, requireAdmin, async (req, res) => {
+adminRouter.put('/:id', verifyToken, requireAdmin, async (req, res) => {
   const planId = Number(req.params.id);
   if (!Number.isInteger(planId) || planId <= 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Invalid plan ID' });
@@ -148,7 +161,7 @@ router.put('/admin/plans/:id', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.delete('/admin/plans/:id', verifyToken, requireAdmin, async (req, res) => {
+adminRouter.delete('/:id', verifyToken, requireAdmin, async (req, res) => {
   const planId = Number(req.params.id);
   if (!Number.isInteger(planId) || planId <= 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Invalid plan ID' });
@@ -202,20 +215,22 @@ async function handleBulkCsvUpload(req, res) {
   }
 }
 
-router.post(
-  '/admin/plans/upload-csv',
+adminRouter.post(
+  '/upload-csv',
   verifyToken,
   requireAdmin,
   csvUpload.single('file'),
   handleBulkCsvUpload
 );
 
-router.post(
-  '/admin/plans/bulk-csv',
+adminRouter.post(
+  '/bulk-csv',
   verifyToken,
   requireAdmin,
   csvUpload.single('file'),
   handleBulkCsvUpload
 );
+
+router.adminRouter = adminRouter;
 
 module.exports = router;

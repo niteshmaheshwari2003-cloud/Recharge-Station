@@ -34,14 +34,17 @@ export default function PlanSelectorModal({
 
   const [browsePlans, setBrowsePlans] = useState([]);
   const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseAttempted, setBrowseAttempted] = useState(false);
 
   const [rofferPlans, setRofferPlans] = useState([]);
   const [rofferLoading, setRofferLoading] = useState(false);
+  const [rofferAttempted, setRofferAttempted] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState('');
 
   const loadBrowse = useCallback(async () => {
     if (!operator) return;
+    setBrowseAttempted(true);
     setBrowseLoading(true);
     setErrorMsg('');
     try {
@@ -50,6 +53,7 @@ export default function PlanSelectorModal({
       });
       setBrowsePlans(data.plans || []);
     } catch (err) {
+      setBrowsePlans([]);
       setErrorMsg(getApiErrorMessage(err, 'Failed to load operator plans'));
     } finally {
       setBrowseLoading(false);
@@ -63,6 +67,7 @@ export default function PlanSelectorModal({
         setRofferPlans([]);
         return;
       }
+      setRofferAttempted(true);
       setRofferLoading(true);
       setErrorMsg('');
       try {
@@ -71,6 +76,7 @@ export default function PlanSelectorModal({
         });
         setRofferPlans(data.plans || []);
       } catch (err) {
+        setRofferPlans([]);
         setErrorMsg(getApiErrorMessage(err, 'Failed to load R-Offers'));
       } finally {
         setRofferLoading(false);
@@ -80,10 +86,16 @@ export default function PlanSelectorModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setBrowseAttempted(false);
+      setRofferAttempted(false);
+      return;
+    }
     setSearch('');
     setErrorMsg('');
     setRofferMobile(mobile);
+    setBrowseAttempted(false);
+    setRofferAttempted(false);
     setActiveTab(initialMode === 'roffer' ? 'ROFFER' : 'ALL');
     if (initialMode === 'roffer') {
       if (String(mobile || '').trim().length >= 10) {
@@ -97,19 +109,19 @@ export default function PlanSelectorModal({
   useEffect(() => {
     if (!open) return;
     if (activeTab === 'ROFFER') {
-      if (rofferPlans.length === 0 && String(rofferMobile || '').trim().length >= 10 && !rofferLoading) {
+      if (!rofferAttempted && String(rofferMobile || '').trim().length >= 10 && !rofferLoading) {
         loadRoffer(rofferMobile);
       }
-    } else if (browsePlans.length === 0 && !browseLoading) {
+    } else if (!browseAttempted && !browseLoading) {
       loadBrowse();
     }
   }, [
     open,
     activeTab,
     rofferMobile,
-    rofferPlans.length,
+    rofferAttempted,
     rofferLoading,
-    browsePlans.length,
+    browseAttempted,
     browseLoading,
     loadRoffer,
     loadBrowse,
@@ -226,8 +238,17 @@ export default function PlanSelectorModal({
         {/* Plans List */}
         <div className="flex-1 overflow-y-auto p-5 bg-white">
           {errorMsg && (
-            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-              {errorMsg}
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center justify-between gap-2">
+              <span>{errorMsg}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  activeTab === 'ROFFER' ? loadRoffer(rofferMobile) : loadBrowse()
+                }
+                className="rounded border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 shrink-0"
+              >
+                Retry
+              </button>
             </div>
           )}
 

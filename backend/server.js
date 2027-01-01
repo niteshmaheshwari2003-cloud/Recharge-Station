@@ -76,6 +76,8 @@ app.use('/api/v1/admin/ai-audit', aiAuditRoutes);
 app.use('/api/admin/ai-audit', aiAuditRoutes);
 app.use('/api/v1/admin/reports', adminReportsRoutes);
 app.use('/api/admin/reports', adminReportsRoutes);
+app.use('/api/v1/admin/plans', planRoutes.adminRouter);
+app.use('/api/admin/plans', planRoutes.adminRouter);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);
@@ -100,8 +102,8 @@ app.use('/api/v1', twoFactorRoutes);
 app.use('/api/v1', whatsappRoutes);
 app.use('/api/v1', stockRoutes);
 app.use('/api', stockRoutes);
-app.use('/api/v1', planRoutes);
-app.use('/api', planRoutes);
+app.use('/api/v1/plans', planRoutes);
+app.use('/api/plans', planRoutes);
 app.use('/api/v1', developerApiRoutes);
 
 /**
