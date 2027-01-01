@@ -1,5 +1,5 @@
 const pool = require('../config/db');
-const { getActivePrimaryVendor, resolveVendorUrl } = require('./vendorService');
+const { getActivePrimaryVendor, resolveVendorUrl, getVendorUrlRow } = require('./vendorService');
 const { executeDynamicVendorHttp } = require('./vendorExecutionService');
 const {
   normalizeCallbackStatus,
@@ -34,8 +34,11 @@ async function checkVendorTransactionStatus(transaction, options = {}) {
     vendor = await getActivePrimaryVendor();
   }
 
-  const statusUrl = vendor?.status_check_url
-    ? resolveVendorUrl(vendor.status_check_url, '/api/supplier/status')
+  const statusUrlCfg = vendor ? await getVendorUrlRow(vendor, 'StatusCheck') : null;
+  const rawStatusUrl =
+    (statusUrlCfg?.url && statusUrlCfg.url.trim()) || vendor?.status_check_url || '';
+  const statusUrl = rawStatusUrl
+    ? resolveVendorUrl(rawStatusUrl, '/api/supplier/status')
     : FALLBACK_SUPPLIER_STATUS_URL;
 
   const orderId = transaction.our_txn_id || transaction.txn_id;
@@ -43,9 +46,12 @@ async function checkVendorTransactionStatus(transaction, options = {}) {
     vendor: vendor || {},
     urlTemplate: statusUrl,
     defaultPath: '/api/supplier/status',
-    method: vendor?.status_method || 'GET',
-    responseType: vendor?.status_response_type || 'JSON',
-    postParamsTemplate: vendor?.status_post_params || '',
+    method: statusUrlCfg?.method || vendor?.status_method || 'GET',
+    responseType: statusUrlCfg?.response_type || vendor?.status_response_type || 'JSON',
+    postParamsTemplate:
+      statusUrlCfg?.post_parameter !== undefined && statusUrlCfg?.post_parameter !== ''
+        ? statusUrlCfg.post_parameter
+        : vendor?.status_post_params || '',
     txn: transaction,
     timeoutMs: 15000,
     legacyJsonPayload: {

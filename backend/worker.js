@@ -6,7 +6,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const pool = require('./config/db');
 const { connection, RECHARGE_QUEUE_NAME } = require('./config/queue');
 const { finalizeTransaction } = require('./services/settlement');
-const { resolveVendorUrl } = require('./services/vendorService');
+const { resolveVendorUrl, getVendorUrlRow } = require('./services/vendorService');
 const { executeDynamicVendorHttp } = require('./services/vendorExecutionService');
 const {
   buildRoutingPlan,
@@ -106,7 +106,31 @@ async function attemptVendorCall(vendorCandidate, payload) {
     };
   }
 
-  const supplierUrl = resolveVendorUrl(vendor.api_url, '/api/supplier/recharge');
+  if (String(vendor.vendor_type || '').toLowerCase() === 'defaultfailed') {
+    const reason = `Vendor "${vendor.name}" is configured as DefaultFailed`;
+    return {
+      preSendFailure: false,
+      status: 'FAILED',
+      rawMessage: reason,
+      opRefId: null,
+      vendorId: vendor.id,
+      vendorTxnId: null,
+      opTxnId: null,
+      statusMsg: `|p${vendor.priority}-v${vendor.id}-DefaultFailed`,
+    };
+  }
+
+  const rechargeUrlCfg = await getVendorUrlRow(vendor, 'RechargeRequest');
+  const effectiveUrl = (rechargeUrlCfg?.url && rechargeUrlCfg.url.trim()) || vendor.api_url;
+  const effectiveMethod = rechargeUrlCfg?.method || vendor.recharge_method || 'POST';
+  const effectiveResponseType =
+    rechargeUrlCfg?.response_type || vendor.recharge_response_type || 'JSON';
+  const effectivePostParams =
+    rechargeUrlCfg?.post_parameter !== undefined && rechargeUrlCfg?.post_parameter !== ''
+      ? rechargeUrlCfg.post_parameter
+      : vendor.recharge_post_params || '';
+
+  const supplierUrl = resolveVendorUrl(effectiveUrl, '/api/supplier/recharge');
 
   try {
     const { requestMeta, parsed } = await vendorDispatchLimiter.run(async () => {
@@ -120,17 +144,17 @@ async function attemptVendorCall(vendorCandidate, payload) {
         amount: payload.amount,
         vendor_id: vendor.id,
         supplier_url: supplierUrl,
-        method: vendor.recharge_method || 'POST',
-        response_type: vendor.recharge_response_type || 'JSON',
+        method: effectiveMethod,
+        response_type: effectiveResponseType,
       }).catch(() => {});
 
       const execResult = await executeDynamicVendorHttp({
         vendor,
-        urlTemplate: vendor.api_url,
+        urlTemplate: effectiveUrl,
         defaultPath: '/api/supplier/recharge',
-        method: vendor.recharge_method || 'POST',
-        responseType: vendor.recharge_response_type || 'JSON',
-        postParamsTemplate: vendor.recharge_post_params || '',
+        method: effectiveMethod,
+        responseType: effectiveResponseType,
+        postParamsTemplate: effectivePostParams,
         txn: payload,
         timeoutMs: VENDOR_HTTP_TIMEOUT_MS,
         legacyJsonPayload: payload,

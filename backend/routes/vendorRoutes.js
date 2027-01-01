@@ -8,6 +8,10 @@ const {
   ensureVendorConfigSchema,
   seedDefaultVendorOpcodes,
   ensureDemoLiveVendor,
+  normalizeVendorUrlsPayload,
+  upsertVendorUrlsInTx,
+  getVendorUrlsForVendor,
+  getVendorUrlRow,
 } = require('../services/vendorService');
 const { executeDynamicVendorHttp } = require('../services/vendorExecutionService');
 const { emitStockUpdated } = require('../services/socketService');
@@ -18,6 +22,8 @@ router.use(verifyToken, requireAdmin, requireModulePermission('vendors'));
 
 const VENDOR_SELECT_COLUMNS = `
   id, vendor_code, name, vendor_type, login_id, api_password, api_token, min_amount,
+  check_count, callback_delay, resend_count, req_gap,
+  contact_person, contact_no, email_id, full_address, request_date,
   api_url, recharge_method, recharge_response_type, recharge_post_params,
   status_check_url, status_method, status_response_type, status_post_params,
   balance_check_url, balance_method, balance_response_type, balance_post_params,
@@ -52,17 +58,27 @@ function normalizeHttpMethod(val, fallback = 'POST') {
   return m === 'GET' || m === 'POST' ? m : fallback;
 }
 
-function normalizeResponseType(val, fallback = 'JSON') {
-  const r = String(val || fallback).trim().toUpperCase();
-  return r === 'JSON' || r === 'XML' || r === 'TEXT' ? r : fallback;
+function normalizeResponseType(val, fallback = 'JSON (application/json)') {
+  const r = String(val || fallback).trim();
+  const u = r.toUpperCase();
+  if (u === 'JSON' || u.includes('APPLICATION/JSON')) return 'JSON (application/json)';
+  if (u === 'XML' || u.includes('XML')) return 'XML';
+  if (u === 'TEXT') return 'TEXT';
+  if (u.includes('FORMDATA') || u.includes('X-WWW-FORM-URLENCODED')) {
+    return 'FormData (application/x-www-form-urlencoded)';
+  }
+  return fallback;
 }
 
 function normalizeVendorType(val, fallback = 'WebApi') {
   const v = String(val || fallback).trim().toLowerCase();
-  return v === 'demo' ? 'Demo' : 'WebApi';
+  if (v === 'demo') return 'Demo';
+  if (v === 'lapuapi' || v === 'lapu') return 'LapuApi';
+  if (v === 'defaultfailed' || v === 'default_failed') return 'DefaultFailed';
+  return 'WebApi';
 }
 
-function formatVendor(row) {
+function formatVendor(row, vendorUrls = null) {
   const balanceInr = round2(row.balance_inr);
   const vBalInr = round2(row.v_bal_inr);
   const creditBal = round2(row.credit_bal);
@@ -76,17 +92,26 @@ function formatVendor(row) {
     api_password: row.api_password || '',
     api_token: row.api_token || '',
     min_amount: round2(row.min_amount),
+    check_count: Number(row.check_count || 0),
+    callback_delay: Number(row.callback_delay || 0),
+    resend_count: Number(row.resend_count || 0),
+    req_gap: Number(row.req_gap || 0),
+    contact_person: row.contact_person || '',
+    contact_no: row.contact_no || '',
+    email_id: row.email_id || '',
+    full_address: row.full_address || '',
+    request_date: row.request_date || '',
     api_url: row.api_url,
     recharge_method: row.recharge_method || 'POST',
-    recharge_response_type: row.recharge_response_type || 'JSON',
+    recharge_response_type: row.recharge_response_type || 'JSON (application/json)',
     recharge_post_params: row.recharge_post_params || '',
     status_check_url: row.status_check_url,
     status_method: row.status_method || 'GET',
-    status_response_type: row.status_response_type || 'JSON',
+    status_response_type: row.status_response_type || 'JSON (application/json)',
     status_post_params: row.status_post_params || '',
     balance_check_url: row.balance_check_url || null,
     balance_method: row.balance_method || 'GET',
-    balance_response_type: row.balance_response_type || 'JSON',
+    balance_response_type: row.balance_response_type || 'JSON (application/json)',
     balance_post_params: row.balance_post_params || '',
     complaint_api_url: row.complaint_api_url || null,
     api_key: row.api_key,
@@ -99,6 +124,7 @@ function formatVendor(row) {
     credit_bal: creditBal,
     low_bal_alert: lowBalAlert,
     whatsapp_number: row.whatsapp_number,
+    vendor_urls: vendorUrls || undefined,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -374,9 +400,16 @@ router.get('/', async (req, res) => {
        ORDER BY priority ASC, id ASC`
     );
 
+    const vendorsWithUrls = await Promise.all(
+      rows.map(async (row) => {
+        const urls = await getVendorUrlsForVendor(row);
+        return formatVendor(row, urls);
+      })
+    );
+
     return res.status(200).json({
       status: 'OK',
-      vendors: rows.map(formatVendor),
+      vendors: vendorsWithUrls,
     });
   } catch (err) {
     console.error('List vendors error:', err);
@@ -387,53 +420,140 @@ router.get('/', async (req, res) => {
   }
 });
 
+router.get('/:id', async (req, res) => {
+  const vendorId = Number(req.params.id);
+  if (!Number.isInteger(vendorId) || vendorId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid vendor ID is required' });
+  }
+
+  try {
+    await ensureVendorConfigSchema();
+    const [rows] = await pool.execute(
+      `SELECT ${VENDOR_SELECT_COLUMNS} FROM vendors WHERE id = ? LIMIT 1`,
+      [vendorId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Vendor not found' });
+    }
+    const vendorUrls = await getVendorUrlsForVendor(rows[0]);
+    return res.status(200).json({
+      status: 'OK',
+      vendor: formatVendor(rows[0], vendorUrls),
+    });
+  } catch (err) {
+    console.error('Get vendor error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
 router.post('/', async (req, res) => {
   await ensureVendorConfigSchema();
-  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-  const vendorType = normalizeVendorType(req.body?.vendor_type, 'WebApi');
-  const loginId = normalizeOptionalString(req.body?.login_id, 150);
-  const apiPassword = normalizeOptionalString(req.body?.api_password, 255);
-  const apiToken = normalizeOptionalString(req.body?.api_token, 255);
-  const minAmount = Math.max(0, round2(req.body?.min_amount));
-  const apiUrl = typeof req.body?.api_url === 'string' ? req.body.api_url.trim() : '';
-  const rechargeMethod = normalizeHttpMethod(req.body?.recharge_method, 'POST');
-  const rechargeResponseType = normalizeResponseType(req.body?.recharge_response_type, 'JSON');
-  const rechargePostParams = normalizeOptionalString(req.body?.recharge_post_params, 2000);
-  const statusCheckUrl = normalizeOptionalString(req.body?.status_check_url);
-  const statusMethod = normalizeHttpMethod(req.body?.status_method, 'GET');
-  const statusResponseType = normalizeResponseType(req.body?.status_response_type, 'JSON');
-  const statusPostParams = normalizeOptionalString(req.body?.status_post_params, 2000);
-  const balanceCheckUrl = normalizeOptionalString(req.body?.balance_check_url);
-  const balanceMethod = normalizeHttpMethod(req.body?.balance_method, 'GET');
-  const balanceResponseType = normalizeResponseType(req.body?.balance_response_type, 'JSON');
-  const balancePostParams = normalizeOptionalString(req.body?.balance_post_params, 2000);
-  const complaintApiUrl = normalizeOptionalString(req.body?.complaint_api_url);
-  const apiKey = normalizeOptionalString(req.body?.api_key, 255);
-  const whatsappNumber = normalizeOptionalString(req.body?.whatsapp_number, 32);
-  const remark = normalizeOptionalString(req.body?.remark, 255);
-  const priority = req.body?.priority !== undefined ? Number(req.body.priority) : 1;
+  const body = req.body || {};
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const vendorType = normalizeVendorType(body.vendor_type, 'WebApi');
+  const loginId = normalizeOptionalString(body.login_id, 150);
+  const apiPassword = normalizeOptionalString(body.api_password, 255);
+  const apiToken = normalizeOptionalString(body.api_token, 255);
+  const minAmount = Math.max(0, round2(body.min_amount));
+  const checkCount = Math.max(0, Number.parseInt(body.check_count ?? 0, 10) || 0);
+  const callbackDelay = Math.max(0, Number.parseInt(body.callback_delay ?? 0, 10) || 0);
+  const resendCount = Math.max(0, Number.parseInt(body.resend_count ?? 0, 10) || 0);
+  const reqGap = Math.max(0, Number.parseInt(body.req_gap ?? 0, 10) || 0);
+  const contactPerson = normalizeOptionalString(body.contact_person, 150);
+  const contactNo = normalizeOptionalString(body.contact_no, 32);
+  const emailId = normalizeOptionalString(body.email_id, 255);
+  const fullAddress = normalizeOptionalString(body.full_address, 1000);
+  const requestDate = normalizeOptionalString(body.request_date, 64);
+
+  const incomingUrls = normalizeVendorUrlsPayload(body.vendor_urls, {
+    api_url: body.api_url || '',
+    recharge_method: body.recharge_method || 'POST',
+    recharge_response_type: body.recharge_response_type || 'JSON (application/json)',
+    recharge_post_params: body.recharge_post_params || '',
+    balance_check_url: body.balance_check_url || '',
+    balance_method: body.balance_method || 'GET',
+    balance_response_type: body.balance_response_type || 'JSON (application/json)',
+    balance_post_params: body.balance_post_params || '',
+    status_check_url: body.status_check_url || '',
+    status_method: body.status_method || 'GET',
+    status_response_type: body.status_response_type || 'JSON (application/json)',
+    status_post_params: body.status_post_params || '',
+    complaint_api_url: body.complaint_api_url || '',
+  });
+  const byType = new Map(incomingUrls.map((u) => [u.url_type, u]));
+  const rechargeCfg = byType.get('RechargeRequest');
+  const balanceCfg = byType.get('BalanceCheck');
+  const statusCfg = byType.get('StatusCheck');
+  const complainCfg = byType.get('ComplainRequest');
+
+  const rawApiUrl =
+    (rechargeCfg?.url && rechargeCfg.url.trim()) ||
+    (typeof body.api_url === 'string' ? body.api_url.trim() : '');
+  const apiUrl =
+    rawApiUrl || (vendorType === 'DefaultFailed' ? 'default-failed://local' : '');
+
+  const rechargeMethod = normalizeHttpMethod(rechargeCfg?.method || body.recharge_method, 'POST');
+  const rechargeResponseType = normalizeResponseType(
+    rechargeCfg?.response_type || body.recharge_response_type,
+    'JSON (application/json)'
+  );
+  const rechargePostParams = normalizeOptionalString(
+    rechargeCfg?.post_parameter || body.recharge_post_params,
+    2000
+  );
+  const statusCheckUrl = normalizeOptionalString(statusCfg?.url || body.status_check_url);
+  const statusMethod = normalizeHttpMethod(statusCfg?.method || body.status_method, 'GET');
+  const statusResponseType = normalizeResponseType(
+    statusCfg?.response_type || body.status_response_type,
+    'JSON (application/json)'
+  );
+  const statusPostParams = normalizeOptionalString(
+    statusCfg?.post_parameter || body.status_post_params,
+    2000
+  );
+  const balanceCheckUrl = normalizeOptionalString(balanceCfg?.url || body.balance_check_url);
+  const balanceMethod = normalizeHttpMethod(balanceCfg?.method || body.balance_method, 'GET');
+  const balanceResponseType = normalizeResponseType(
+    balanceCfg?.response_type || body.balance_response_type,
+    'JSON (application/json)'
+  );
+  const balancePostParams = normalizeOptionalString(
+    balanceCfg?.post_parameter || body.balance_post_params,
+    2000
+  );
+  const complaintApiUrl = normalizeOptionalString(complainCfg?.url || body.complaint_api_url);
+  const apiKey = normalizeOptionalString(body.api_key, 255);
+  const whatsappNumber = normalizeOptionalString(body.whatsapp_number, 32);
+  const remark = normalizeOptionalString(body.remark, 255);
+  const priority = body.priority !== undefined ? Number(body.priority) : 1;
   const isActive =
-    req.body?.is_active !== undefined ? (Number(req.body.is_active) ? 1 : 0) : 1;
+    body.is_active !== undefined ? (body.is_active === true || Number(body.is_active) === 1 ? 1 : 0) : 1;
   const lowBalAlert =
-    req.body?.low_bal_alert !== undefined ? round2(req.body.low_bal_alert) : 1000.0;
+    body.low_bal_alert !== undefined ? round2(body.low_bal_alert) : 1000.0;
 
   if (!name || !apiUrl || !Number.isInteger(priority) || priority < 1) {
     return res.status(400).json({
       status: 'ERROR',
-      message: 'Valid name, RechargeRequest API URL, and positive integer priority are required',
+      message: 'Valid Vendor Name, RechargeRequest URL, and positive integer priority are required',
     });
   }
 
+  let conn;
   try {
-    const [insertResult] = await pool.execute(
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    const [insertResult] = await conn.execute(
       `INSERT INTO vendors (
          name, vendor_type, login_id, api_password, api_token, min_amount,
+         check_count, callback_delay, resend_count, req_gap,
+         contact_person, contact_no, email_id, full_address, request_date,
          api_url, recharge_method, recharge_response_type, recharge_post_params,
          status_check_url, status_method, status_response_type, status_post_params,
          balance_check_url, balance_method, balance_response_type, balance_post_params,
          complaint_api_url, api_key, priority, is_active, remark, low_bal_alert, whatsapp_number
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         name,
         vendorType,
@@ -441,6 +561,15 @@ router.post('/', async (req, res) => {
         apiPassword,
         apiToken,
         minAmount,
+        checkCount,
+        callbackDelay,
+        resendCount,
+        reqGap,
+        contactPerson,
+        contactNo,
+        emailId,
+        fullAddress,
+        requestDate,
         apiUrl,
         rechargeMethod,
         rechargeResponseType,
@@ -463,16 +592,47 @@ router.post('/', async (req, res) => {
       ]
     );
 
-    await seedVendorOperatorMargins(insertResult.insertId);
-    await seedDefaultVendorOpcodes(insertResult.insertId);
+    const vendorId = insertResult.insertId;
+    const syncedUrls = normalizeVendorUrlsPayload(incomingUrls, {
+      id: vendorId,
+      api_url: apiUrl,
+      recharge_method: rechargeMethod,
+      recharge_response_type: rechargeResponseType,
+      recharge_post_params: rechargePostParams || '',
+      balance_check_url: balanceCheckUrl || '',
+      balance_method: balanceMethod,
+      balance_response_type: balanceResponseType,
+      balance_post_params: balancePostParams || '',
+      status_check_url: statusCheckUrl || '',
+      status_method: statusMethod,
+      status_response_type: statusResponseType,
+      status_post_params: statusPostParams || '',
+      complaint_api_url: complaintApiUrl || '',
+    });
+    // Ensure CallBack & Complaint Callback carry concrete webhook paths for new vendor ID
+    for (const row of syncedUrls) {
+      if (row.url_type === 'CallBack' && (!row.url || row.url.includes('<id>'))) {
+        row.url = `/api/webhooks/vendor/${vendorId}`;
+      }
+      if (row.url_type === 'Complaint Callback' && (!row.url || row.url.includes('<id>'))) {
+        row.url = `/api/webhooks/vendor/${vendorId}/complaint`;
+      }
+    }
+    await upsertVendorUrlsInTx(conn, vendorId, syncedUrls);
+
+    await conn.commit();
+
+    await seedVendorOperatorMargins(vendorId);
+    await seedDefaultVendorOpcodes(vendorId);
 
     const [rows] = await pool.execute(
       `SELECT ${VENDOR_SELECT_COLUMNS}
        FROM vendors WHERE id = ?`,
-      [insertResult.insertId]
+      [vendorId]
     );
 
-    const formattedVendor = formatVendor(rows[0]);
+    const savedUrls = await getVendorUrlsForVendor(rows[0]);
+    const formattedVendor = formatVendor(rows[0], savedUrls);
     emitStockUpdated({ action: 'vendor_created', vendor_id: formattedVendor.id }).catch(() => {});
 
     return res.status(201).json({
@@ -480,11 +640,20 @@ router.post('/', async (req, res) => {
       vendor: formattedVendor,
     });
   } catch (err) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {
+        // Ignore rollback error
+      }
+    }
     console.error('Create vendor error:', err);
     return res.status(500).json({
       status: 'ERROR',
       message: 'Internal server error',
     });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -497,126 +666,195 @@ router.put('/:id', async (req, res) => {
     });
   }
 
+  let conn;
   try {
-    const [existingRows] = await pool.execute('SELECT * FROM vendors WHERE id = ? LIMIT 1', [
+    await ensureVendorConfigSchema();
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    const [existingRows] = await conn.execute('SELECT * FROM vendors WHERE id = ? LIMIT 1 FOR UPDATE', [
       vendorId,
     ]);
     if (existingRows.length === 0) {
+      await conn.rollback();
       return res.status(404).json({
         status: 'NOT_FOUND',
         message: 'Vendor not found',
       });
     }
 
-    await ensureVendorConfigSchema();
     const current = existingRows[0];
-    const name =
-      req.body?.name !== undefined ? String(req.body.name).trim() : current.name;
+    const body = req.body || {};
+    const name = body.name !== undefined ? String(body.name).trim() : current.name;
     const vendorType =
-      req.body?.vendor_type !== undefined
-        ? normalizeVendorType(req.body.vendor_type, current.vendor_type || 'WebApi')
+      body.vendor_type !== undefined
+        ? normalizeVendorType(body.vendor_type, current.vendor_type || 'WebApi')
         : current.vendor_type || 'WebApi';
     const loginId =
-      req.body?.login_id !== undefined
-        ? normalizeOptionalString(req.body.login_id, 150)
-        : current.login_id;
+      body.login_id !== undefined ? normalizeOptionalString(body.login_id, 150) : current.login_id;
     const apiPassword =
-      req.body?.api_password !== undefined
-        ? normalizeOptionalString(req.body.api_password, 255)
+      body.api_password !== undefined
+        ? normalizeOptionalString(body.api_password, 255)
         : current.api_password;
     const apiToken =
-      req.body?.api_token !== undefined
-        ? normalizeOptionalString(req.body.api_token, 255)
+      body.api_token !== undefined
+        ? normalizeOptionalString(body.api_token, 255)
         : current.api_token;
     const minAmount =
-      req.body?.min_amount !== undefined
-        ? Math.max(0, round2(req.body.min_amount))
-        : round2(current.min_amount);
+      body.min_amount !== undefined ? Math.max(0, round2(body.min_amount)) : round2(current.min_amount);
+    const checkCount =
+      body.check_count !== undefined
+        ? Math.max(0, Number.parseInt(body.check_count, 10) || 0)
+        : Number(current.check_count || 0);
+    const callbackDelay =
+      body.callback_delay !== undefined
+        ? Math.max(0, Number.parseInt(body.callback_delay, 10) || 0)
+        : Number(current.callback_delay || 0);
+    const resendCount =
+      body.resend_count !== undefined
+        ? Math.max(0, Number.parseInt(body.resend_count, 10) || 0)
+        : Number(current.resend_count || 0);
+    const reqGap =
+      body.req_gap !== undefined
+        ? Math.max(0, Number.parseInt(body.req_gap, 10) || 0)
+        : Number(current.req_gap || 0);
+    const contactPerson =
+      body.contact_person !== undefined
+        ? normalizeOptionalString(body.contact_person, 150)
+        : current.contact_person;
+    const contactNo =
+      body.contact_no !== undefined
+        ? normalizeOptionalString(body.contact_no, 32)
+        : current.contact_no;
+    const emailId =
+      body.email_id !== undefined
+        ? normalizeOptionalString(body.email_id, 255)
+        : current.email_id;
+    const fullAddress =
+      body.full_address !== undefined
+        ? normalizeOptionalString(body.full_address, 1000)
+        : current.full_address;
+    const requestDate =
+      body.request_date !== undefined
+        ? normalizeOptionalString(body.request_date, 64)
+        : current.request_date;
+
+    const existingUrls = await getVendorUrlsForVendor(current, conn);
+    const incomingUrls = body.vendor_urls
+      ? normalizeVendorUrlsPayload(body.vendor_urls, { ...current, id: vendorId })
+      : existingUrls;
+    const byType = new Map(incomingUrls.map((u) => [u.url_type, u]));
+
+    const rechargeCfg = body.vendor_urls ? byType.get('RechargeRequest') : null;
+    const balanceCfg = body.vendor_urls ? byType.get('BalanceCheck') : null;
+    const statusCfg = body.vendor_urls ? byType.get('StatusCheck') : null;
+    const complainCfg = body.vendor_urls ? byType.get('ComplainRequest') : null;
+
+    const apiUrlRaw =
+      rechargeCfg && rechargeCfg.url !== undefined
+        ? String(rechargeCfg.url || '').trim()
+        : body.api_url !== undefined
+        ? String(body.api_url).trim()
+        : current.api_url;
     const apiUrl =
-      req.body?.api_url !== undefined ? String(req.body.api_url).trim() : current.api_url;
-    const rechargeMethod =
-      req.body?.recharge_method !== undefined
-        ? normalizeHttpMethod(req.body.recharge_method, current.recharge_method || 'POST')
-        : current.recharge_method || 'POST';
-    const rechargeResponseType =
-      req.body?.recharge_response_type !== undefined
-        ? normalizeResponseType(req.body.recharge_response_type, current.recharge_response_type || 'JSON')
-        : current.recharge_response_type || 'JSON';
-    const rechargePostParams =
-      req.body?.recharge_post_params !== undefined
-        ? normalizeOptionalString(req.body.recharge_post_params, 2000)
-        : current.recharge_post_params;
-    const statusCheckUrl =
-      req.body?.status_check_url !== undefined
-        ? normalizeOptionalString(req.body.status_check_url)
-        : current.status_check_url;
-    const statusMethod =
-      req.body?.status_method !== undefined
-        ? normalizeHttpMethod(req.body.status_method, current.status_method || 'GET')
-        : current.status_method || 'GET';
-    const statusResponseType =
-      req.body?.status_response_type !== undefined
-        ? normalizeResponseType(req.body.status_response_type, current.status_response_type || 'JSON')
-        : current.status_response_type || 'JSON';
-    const statusPostParams =
-      req.body?.status_post_params !== undefined
-        ? normalizeOptionalString(req.body.status_post_params, 2000)
-        : current.status_post_params;
-    const balanceCheckUrl =
-      req.body?.balance_check_url !== undefined
-        ? normalizeOptionalString(req.body.balance_check_url)
-        : current.balance_check_url;
-    const balanceMethod =
-      req.body?.balance_method !== undefined
-        ? normalizeHttpMethod(req.body.balance_method, current.balance_method || 'GET')
-        : current.balance_method || 'GET';
-    const balanceResponseType =
-      req.body?.balance_response_type !== undefined
-        ? normalizeResponseType(req.body.balance_response_type, current.balance_response_type || 'JSON')
-        : current.balance_response_type || 'JSON';
-    const balancePostParams =
-      req.body?.balance_post_params !== undefined
-        ? normalizeOptionalString(req.body.balance_post_params, 2000)
-        : current.balance_post_params;
-    const complaintApiUrl =
-      req.body?.complaint_api_url !== undefined
-        ? normalizeOptionalString(req.body.complaint_api_url)
-        : current.complaint_api_url;
+      apiUrlRaw || (vendorType === 'DefaultFailed' ? 'default-failed://local' : '');
+
+    const rechargeMethod = rechargeCfg
+      ? normalizeHttpMethod(rechargeCfg.method, current.recharge_method || 'POST')
+      : body.recharge_method !== undefined
+      ? normalizeHttpMethod(body.recharge_method, current.recharge_method || 'POST')
+      : current.recharge_method || 'POST';
+    const rechargeResponseType = rechargeCfg
+      ? normalizeResponseType(rechargeCfg.response_type, current.recharge_response_type || 'JSON (application/json)')
+      : body.recharge_response_type !== undefined
+      ? normalizeResponseType(body.recharge_response_type, current.recharge_response_type || 'JSON (application/json)')
+      : current.recharge_response_type || 'JSON (application/json)';
+    const rechargePostParams = rechargeCfg
+      ? normalizeOptionalString(rechargeCfg.post_parameter, 2000)
+      : body.recharge_post_params !== undefined
+      ? normalizeOptionalString(body.recharge_post_params, 2000)
+      : current.recharge_post_params;
+
+    const statusCheckUrl = statusCfg
+      ? normalizeOptionalString(statusCfg.url)
+      : body.status_check_url !== undefined
+      ? normalizeOptionalString(body.status_check_url)
+      : current.status_check_url;
+    const statusMethod = statusCfg
+      ? normalizeHttpMethod(statusCfg.method, current.status_method || 'GET')
+      : body.status_method !== undefined
+      ? normalizeHttpMethod(body.status_method, current.status_method || 'GET')
+      : current.status_method || 'GET';
+    const statusResponseType = statusCfg
+      ? normalizeResponseType(statusCfg.response_type, current.status_response_type || 'JSON (application/json)')
+      : body.status_response_type !== undefined
+      ? normalizeResponseType(body.status_response_type, current.status_response_type || 'JSON (application/json)')
+      : current.status_response_type || 'JSON (application/json)';
+    const statusPostParams = statusCfg
+      ? normalizeOptionalString(statusCfg.post_parameter, 2000)
+      : body.status_post_params !== undefined
+      ? normalizeOptionalString(body.status_post_params, 2000)
+      : current.status_post_params;
+
+    const balanceCheckUrl = balanceCfg
+      ? normalizeOptionalString(balanceCfg.url)
+      : body.balance_check_url !== undefined
+      ? normalizeOptionalString(body.balance_check_url)
+      : current.balance_check_url;
+    const balanceMethod = balanceCfg
+      ? normalizeHttpMethod(balanceCfg.method, current.balance_method || 'GET')
+      : body.balance_method !== undefined
+      ? normalizeHttpMethod(body.balance_method, current.balance_method || 'GET')
+      : current.balance_method || 'GET';
+    const balanceResponseType = balanceCfg
+      ? normalizeResponseType(balanceCfg.response_type, current.balance_response_type || 'JSON (application/json)')
+      : body.balance_response_type !== undefined
+      ? normalizeResponseType(body.balance_response_type, current.balance_response_type || 'JSON (application/json)')
+      : current.balance_response_type || 'JSON (application/json)';
+    const balancePostParams = balanceCfg
+      ? normalizeOptionalString(balanceCfg.post_parameter, 2000)
+      : body.balance_post_params !== undefined
+      ? normalizeOptionalString(body.balance_post_params, 2000)
+      : current.balance_post_params;
+
+    const complaintApiUrl = complainCfg
+      ? normalizeOptionalString(complainCfg.url)
+      : body.complaint_api_url !== undefined
+      ? normalizeOptionalString(body.complaint_api_url)
+      : current.complaint_api_url;
     const apiKey =
-      req.body?.api_key !== undefined
-        ? normalizeOptionalString(req.body.api_key, 255)
-        : current.api_key;
+      body.api_key !== undefined ? normalizeOptionalString(body.api_key, 255) : current.api_key;
     const whatsappNumber =
-      req.body?.whatsapp_number !== undefined
-        ? normalizeOptionalString(req.body.whatsapp_number, 32)
+      body.whatsapp_number !== undefined
+        ? normalizeOptionalString(body.whatsapp_number, 32)
         : current.whatsapp_number;
     const remark =
-      req.body?.remark !== undefined
-        ? normalizeOptionalString(req.body.remark, 255)
-        : current.remark;
+      body.remark !== undefined ? normalizeOptionalString(body.remark, 255) : current.remark;
     const lowBalAlert =
-      req.body?.low_bal_alert !== undefined
-        ? Math.max(0, round2(req.body.low_bal_alert))
+      body.low_bal_alert !== undefined
+        ? Math.max(0, round2(body.low_bal_alert))
         : round2(current.low_bal_alert);
-    const priority =
-      req.body?.priority !== undefined ? Number(req.body.priority) : Number(current.priority);
+    const priority = body.priority !== undefined ? Number(body.priority) : Number(current.priority);
     const isActive =
-      req.body?.is_active !== undefined
-        ? req.body.is_active === true || Number(req.body.is_active) === 1
+      body.is_active !== undefined
+        ? body.is_active === true || Number(body.is_active) === 1
           ? 1
           : 0
         : current.is_active;
 
     if (!name || !apiUrl || !Number.isInteger(priority) || priority < 1) {
+      await conn.rollback();
       return res.status(400).json({
         status: 'ERROR',
         message: 'Valid name, RechargeRequest API URL, and positive integer priority are required',
       });
     }
 
-    await pool.execute(
+    await conn.execute(
       `UPDATE vendors
        SET name = ?, vendor_type = ?, login_id = ?, api_password = ?, api_token = ?, min_amount = ?,
+           check_count = ?, callback_delay = ?, resend_count = ?, req_gap = ?,
+           contact_person = ?, contact_no = ?, email_id = ?, full_address = ?, request_date = ?,
            api_url = ?, recharge_method = ?, recharge_response_type = ?, recharge_post_params = ?,
            status_check_url = ?, status_method = ?, status_response_type = ?, status_post_params = ?,
            balance_check_url = ?, balance_method = ?, balance_response_type = ?, balance_post_params = ?,
@@ -630,6 +868,15 @@ router.put('/:id', async (req, res) => {
         apiPassword,
         apiToken,
         minAmount,
+        checkCount,
+        callbackDelay,
+        resendCount,
+        reqGap,
+        contactPerson,
+        contactNo,
+        emailId,
+        fullAddress,
+        requestDate,
         apiUrl,
         rechargeMethod,
         rechargeResponseType,
@@ -653,13 +900,34 @@ router.put('/:id', async (req, res) => {
       ]
     );
 
-    const [updatedRows] = await pool.execute(
+    const syncedUrls = normalizeVendorUrlsPayload(incomingUrls, {
+      id: vendorId,
+      api_url: apiUrl,
+      recharge_method: rechargeMethod,
+      recharge_response_type: rechargeResponseType,
+      recharge_post_params: rechargePostParams || '',
+      balance_check_url: balanceCheckUrl || '',
+      balance_method: balanceMethod,
+      balance_response_type: balanceResponseType,
+      balance_post_params: balancePostParams || '',
+      status_check_url: statusCheckUrl || '',
+      status_method: statusMethod,
+      status_response_type: statusResponseType,
+      status_post_params: statusPostParams || '',
+      complaint_api_url: complaintApiUrl || '',
+    });
+    await upsertVendorUrlsInTx(conn, vendorId, syncedUrls);
+
+    const [updatedRows] = await conn.execute(
       `SELECT ${VENDOR_SELECT_COLUMNS}
        FROM vendors WHERE id = ?`,
       [vendorId]
     );
 
-    const formattedVendor = formatVendor(updatedRows[0]);
+    await conn.commit();
+
+    const savedUrls = await getVendorUrlsForVendor(updatedRows[0]);
+    const formattedVendor = formatVendor(updatedRows[0], savedUrls);
     emitStockUpdated({ action: 'vendor_updated', vendor_id: formattedVendor.id }).catch(() => {});
 
     return res.status(200).json({
@@ -667,11 +935,20 @@ router.put('/:id', async (req, res) => {
       vendor: formattedVendor,
     });
   } catch (err) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {
+        // Ignore rollback error
+      }
+    }
     console.error('Update vendor error:', err);
     return res.status(500).json({
       status: 'ERROR',
       message: 'Internal server error',
     });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -804,14 +1081,22 @@ router.post('/:id/refresh-balance', async (req, res) => {
     }
 
     const vendor = rows[0];
-    const balanceUrl = resolveVendorBalanceUrl(vendor);
+    const balanceUrlCfg = await getVendorUrlRow(vendor, 'BalanceCheck');
+    const balanceUrl =
+      balanceUrlCfg?.url && balanceUrlCfg.url.trim() !== ''
+        ? resolveVendorUrl(balanceUrlCfg.url, '/api/supplier/balance')
+        : resolveVendorBalanceUrl(vendor);
     const { parsed } = await executeDynamicVendorHttp({
       vendor,
       urlTemplate: balanceUrl,
       defaultPath: '/api/supplier/balance',
-      method: vendor.balance_method || 'GET',
-      responseType: vendor.balance_response_type || 'JSON',
-      postParamsTemplate: vendor.balance_post_params || '',
+      method: balanceUrlCfg?.method || vendor.balance_method || 'GET',
+      responseType:
+        balanceUrlCfg?.response_type || vendor.balance_response_type || 'JSON',
+      postParamsTemplate:
+        balanceUrlCfg?.post_parameter !== undefined && balanceUrlCfg?.post_parameter !== ''
+          ? balanceUrlCfg.post_parameter
+          : vendor.balance_post_params || '',
       txn: {},
       timeoutMs: 8000,
     });

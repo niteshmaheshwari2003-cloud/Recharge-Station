@@ -7,15 +7,41 @@ const PLACEHOLDER_TOKENS = [
   '[PPP]',
   '[RRR]',
   '[MMM]',
+  '[HHH]',
+  '[NNN]',
+  '[VVV]',
   '[OOO]',
+  '[CMPID]',
   '[CCC]',
   '[AAA]',
+  '[EEE]',
+  '[DDD]',
   '[TTT]',
+  '[FFF1]',
+  '[FFF2]',
+  '[FFF3]',
+  '[FFF4]',
+  '[FFFT]',
+  '[FFFR]',
+  '[KKKN]',
+  '[KKKP]',
+  '[KKKS]',
+  '[KKK1]',
+  '[KKK2]',
+  '[VVT]',
 ];
 
 function containsPlaceholders(str) {
   const s = String(str || '');
   return PLACEHOLDER_TOKENS.some((tok) => s.includes(tok));
+}
+
+function formatCurrentDateTimeIst() {
+  try {
+    return new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' });
+  } catch {
+    return new Date().toISOString().replace('T', ' ').slice(0, 19);
+  }
 }
 
 function replaceVendorPlaceholders(template, ctx, { urlEncode = false } = {}) {
@@ -30,57 +56,110 @@ function replaceVendorPlaceholders(template, ctx, { urlEncode = false } = {}) {
     .replace(/\[PPP\]/g, encodeVal(ctx.password))
     .replace(/\[RRR\]/g, encodeVal(ctx.token))
     .replace(/\[MMM\]/g, encodeVal(ctx.mobile))
+    .replace(/\[HHH\]/g, encodeVal(ctx.account))
+    .replace(/\[NNN\]/g, encodeVal(ctx.accountOther))
+    .replace(/\[VVV\]/g, encodeVal(ctx.vendorTxnId))
     .replace(/\[OOO\]/g, encodeVal(ctx.vendorOpcode))
+    .replace(/\[CMPID\]/g, encodeVal(ctx.complaintId))
     .replace(/\[CCC\]/g, encodeVal(ctx.circleCode))
     .replace(/\[AAA\]/g, encodeVal(ctx.amount))
-    .replace(/\[TTT\]/g, encodeVal(ctx.ourTxnId));
+    .replace(/\[EEE\]/g, encodeVal(ctx.extraUrl))
+    .replace(/\[DDD\]/g, encodeVal(ctx.extraData))
+    .replace(/\[TTT\]/g, encodeVal(ctx.ourTxnId))
+    .replace(/\[FFF1\]/g, encodeVal(ctx.fff1))
+    .replace(/\[FFF2\]/g, encodeVal(ctx.fff2))
+    .replace(/\[FFF3\]/g, encodeVal(ctx.fff3))
+    .replace(/\[FFF4\]/g, encodeVal(ctx.fff4))
+    .replace(/\[FFFT\]/g, encodeVal(ctx.currentDateTime))
+    .replace(/\[FFFR\]/g, encodeVal(ctx.randomKey))
+    .replace(/\[KKKN\]/g, encodeVal(ctx.lapuNumber))
+    .replace(/\[KKKP\]/g, encodeVal(ctx.lapuPassword))
+    .replace(/\[KKKS\]/g, encodeVal(ctx.lapuPin))
+    .replace(/\[KKK1\]/g, encodeVal(ctx.lapuOpt1))
+    .replace(/\[KKK2\]/g, encodeVal(ctx.lapuOpt2))
+    .replace(/\[VVT\]/g, encodeVal(ctx.requestDate));
 }
 
 /**
- * Resolve mapped vendor operator code `[OOO]` from `vendor_operator_codes`.
- * Falls back to platform canonical operator code when no override exists.
+ * Resolve mapped vendor operator code `[OOO]` plus optional `[EEE]`/`[DDD]` from `vendor_operator_codes`.
  */
-async function resolveVendorOpcode(vendorId, operatorCode) {
+async function resolveVendorOpcodeMeta(vendorId, operatorCode) {
   const opUpper = String(operatorCode || '').trim().toUpperCase();
-  if (!vendorId || !opUpper) return opUpper;
+  if (!vendorId || !opUpper) {
+    return { vendorOpcode: opUpper, extraUrl: '', extraData: '' };
+  }
   try {
     const [rows] = await pool.execute(
-      `SELECT vendor_opcode
+      `SELECT vendor_opcode, extra_url, extra_data
        FROM vendor_operator_codes
        WHERE vendor_id = ? AND UPPER(operator_code) = ? AND is_active = 1
        LIMIT 1`,
       [Number(vendorId), opUpper]
     );
     if (rows.length > 0 && rows[0].vendor_opcode && String(rows[0].vendor_opcode).trim() !== '') {
-      return String(rows[0].vendor_opcode).trim();
+      return {
+        vendorOpcode: String(rows[0].vendor_opcode).trim(),
+        extraUrl: rows[0].extra_url ? String(rows[0].extra_url).trim() : '',
+        extraData: rows[0].extra_data ? String(rows[0].extra_data).trim() : '',
+      };
     }
   } catch {
-    // Fallback cleanly if table isn't initialized yet
+    // Fallback cleanly if column/table isn't initialized yet
   }
-  return opUpper;
+  return { vendorOpcode: opUpper, extraUrl: '', extraData: '' };
 }
 
-function buildPlaceholderContext(vendor, txn = {}, vendorOpcode = null) {
+async function resolveVendorOpcode(vendorId, operatorCode) {
+  const meta = await resolveVendorOpcodeMeta(vendorId, operatorCode);
+  return meta.vendorOpcode;
+}
+
+function buildPlaceholderContext(vendor, txn = {}, opcodeMeta = {}) {
+  const resolvedMeta =
+    typeof opcodeMeta === 'string'
+      ? { vendorOpcode: opcodeMeta, extraUrl: '', extraData: '' }
+      : opcodeMeta || {};
   const amountNum = Number(txn.amount);
   const amountStr = Number.isFinite(amountNum) && amountNum > 0 ? String(amountNum) : '';
+  const randomKey = String(Math.floor(10000000 + Math.random() * 90000000));
+  const nowStr = formatCurrentDateTimeIst();
   return {
     loginId: vendor?.login_id || '',
     password: vendor?.api_password || '',
-    token: vendor?.api_token || vendor?.api_key || '',
+    token: vendor?.api_token || vendor?.api_key || vendor?.remark || '',
     mobile: txn.mobile || txn.number || '',
-    vendorOpcode: vendorOpcode || txn.operator || '',
+    account: txn.account || txn.customer_no || txn.mobile || '',
+    accountOther: txn.account_other || txn.circle || '',
+    vendorTxnId: txn.vendor_txn_id || '',
+    vendorOpcode: resolvedMeta.vendorOpcode || txn.operator || '',
+    complaintId: txn.complaint_id || txn.cmp_id || '',
     circleCode: txn.circle || '',
     amount: amountStr,
+    extraUrl: resolvedMeta.extraUrl || txn.extra_url || '',
+    extraData: resolvedMeta.extraData || txn.extra_data || '',
     ourTxnId: txn.our_txn_id || txn.txn_id || '',
+    fff1: txn.fff1 || vendor?.optional1 || '',
+    fff2: txn.fff2 || vendor?.optional2 || '',
+    fff3: txn.fff3 || vendor?.optional3 || '',
+    fff4: txn.fff4 || vendor?.optional4 || '',
+    currentDateTime: nowStr,
+    randomKey,
+    lapuNumber: vendor?.lapu_number || vendor?.contact_no || vendor?.login_id || '',
+    lapuPassword: vendor?.lapu_password || vendor?.api_password || '',
+    lapuPin: vendor?.lapu_pin || vendor?.api_token || '',
+    lapuOpt1: vendor?.lapu_opt1 || '',
+    lapuOpt2: vendor?.lapu_opt2 || '',
+    requestDate: vendor?.request_date || nowStr.slice(0, 10),
   };
 }
 
-function buildPostRequestConfig(rawParamsStr, ctx) {
+function buildPostRequestConfig(rawParamsStr, ctx, responseType = 'JSON') {
   const replaced = replaceVendorPlaceholders(rawParamsStr, ctx, { urlEncode: false }).trim();
+  const normRespType = String(responseType || '').toUpperCase();
   if (!replaced) {
     return { data: undefined, headers: {} };
   }
-  if (replaced.startsWith('{') || replaced.startsWith('[')) {
+  if (!normRespType.includes('FORMDATA') && (replaced.startsWith('{') || replaced.startsWith('['))) {
     try {
       return {
         data: JSON.parse(replaced),
@@ -171,7 +250,7 @@ function parseVendorResponse(rawData, responseType = 'JSON') {
     }
   }
 
-  if (parsedObj && (mode === 'JSON' || !String(rawData).trim().startsWith('<'))) {
+  if (parsedObj && (mode.includes('JSON') || mode.includes('FORMDATA') || !String(rawData).trim().startsWith('<'))) {
     const rawStatus =
       parsedObj.status ??
       parsedObj.Status ??
@@ -281,10 +360,11 @@ async function executeDynamicVendorHttp({
   timeoutMs = 15000,
   legacyJsonPayload = null,
 }) {
-  const vendorOpcode = txn.operator
-    ? await resolveVendorOpcode(vendor?.id, txn.operator)
-    : '';
-  const ctx = buildPlaceholderContext(vendor, txn, vendorOpcode);
+  const opcodeMeta = txn.operator
+    ? await resolveVendorOpcodeMeta(vendor?.id, txn.operator)
+    : { vendorOpcode: '', extraUrl: '', extraData: '' };
+  const vendorOpcode = opcodeMeta.vendorOpcode;
+  const ctx = buildPlaceholderContext(vendor, txn, opcodeMeta);
   const resolvedBaseUrl = resolveVendorUrl(urlTemplate, defaultPath);
   const hasPlaceholders = containsPlaceholders(resolvedBaseUrl) || containsPlaceholders(postParamsTemplate);
   const finalUrl = replaceVendorPlaceholders(resolvedBaseUrl, ctx, { urlEncode: true });
@@ -314,11 +394,11 @@ async function executeDynamicVendorHttp({
     });
   } else {
     const postCfg = hasPlaceholders && postParamsTemplate
-      ? buildPostRequestConfig(postParamsTemplate, ctx)
+      ? buildPostRequestConfig(postParamsTemplate, ctx, responseType)
       : {
           data:
             postParamsTemplate && String(postParamsTemplate).trim() !== ''
-              ? buildPostRequestConfig(postParamsTemplate, ctx).data
+              ? buildPostRequestConfig(postParamsTemplate, ctx, responseType).data
               : legacyJsonPayload || undefined,
           headers: { 'Content-Type': 'application/json' },
         };
@@ -354,6 +434,7 @@ module.exports = {
   containsPlaceholders,
   replaceVendorPlaceholders,
   resolveVendorOpcode,
+  resolveVendorOpcodeMeta,
   buildPlaceholderContext,
   parseVendorResponse,
   executeDynamicVendorHttp,

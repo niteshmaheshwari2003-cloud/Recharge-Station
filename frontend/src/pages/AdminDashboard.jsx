@@ -49,7 +49,9 @@ import AdminVendorTransactionsSection from '../components/vendors/AdminVendorTra
 import AdminAiChatbox from '../components/AdminAiChatbox';
 import LiveStockSection from '../components/LiveStockSection';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
-import AdminVendorEditModal from '../components/vendors/AdminVendorEditModal';
+import AdminVendorFormPage, {
+  DEFAULT_VENDOR_URL_ROWS,
+} from '../components/vendors/AdminVendorFormPage';
 import AdminVendorOpcodesSection from '../components/vendors/AdminVendorOpcodesSection';
 import AdminUserEditModal from '../components/AdminUserEditModal';
 import AdminRolesSection from '../components/AdminRolesSection';
@@ -103,6 +105,9 @@ const SETTING_PATH_BY_TAB = {
   'daybook-user-opwise': '/admin/daybook/user-opwise',
   'daybook-user-datewise': '/admin/daybook/user-datewise',
   'stocks-live': '/admin/stocks',
+  'vendors': '/admin/vendors',
+  'vendors-add': '/admin/vendors/add',
+  'vendors-edit': '/admin/vendors/edit',
   'vendors-opcodes': '/admin/vendors/opcodes',
 };
 
@@ -116,18 +121,27 @@ const EMPTY_VENDOR_FORM = {
   login_id: '',
   api_password: '',
   api_token: '',
-  min_amount: 0,
+  min_amount: '0.00',
+  check_count: 0,
+  callback_delay: 0,
+  resend_count: 0,
+  req_gap: 0,
+  contact_person: '',
+  contact_no: '',
+  email_id: '',
+  full_address: '',
+  request_date: '',
   api_url: '',
   recharge_method: 'POST',
-  recharge_response_type: 'JSON',
+  recharge_response_type: 'JSON (application/json)',
   recharge_post_params: '',
   status_check_url: '',
   status_method: 'GET',
-  status_response_type: 'JSON',
+  status_response_type: 'JSON (application/json)',
   status_post_params: '',
   balance_check_url: '',
   balance_method: 'GET',
-  balance_response_type: 'JSON',
+  balance_response_type: 'JSON (application/json)',
   balance_post_params: '',
   complaint_api_url: '',
   api_key: '',
@@ -136,6 +150,7 @@ const EMPTY_VENDOR_FORM = {
   remark: '',
   is_active: true,
   whatsapp_number: '',
+  vendor_urls: DEFAULT_VENDOR_URL_ROWS.map((r) => ({ ...r })),
 };
 
 export default function AdminDashboard() {
@@ -184,8 +199,7 @@ export default function AdminDashboard() {
   const [deleteNonZeroConfirmed, setDeleteNonZeroConfirmed] = useState(false);
   const [deletingUser, setDeletingUser] = useState(false);
 
-  // Vendor modal state
-  const [vendorModalOpen, setVendorModalOpen] = useState(false);
+  // Vendor form state
   const [editingVendorId, setEditingVendorId] = useState(null);
   const [vendorForm, setVendorForm] = useState(EMPTY_VENDOR_FORM);
   const [vendorSaving, setVendorSaving] = useState(false);
@@ -211,6 +225,13 @@ export default function AdminDashboard() {
   // 2. Callbacks & memoized helpers below declarations they reference
   const handleTabChange = useCallback(
     (nextTab) => {
+      if (nextTab === 'vendors-add') {
+        setEditingVendorId(null);
+        setVendorForm({
+          ...EMPTY_VENDOR_FORM,
+          vendor_urls: DEFAULT_VENDOR_URL_ROWS.map((r) => ({ ...r })),
+        });
+      }
       setActiveTab(nextTab);
       const targetPath = SETTING_PATH_BY_TAB[nextTab];
       if (targetPath) {
@@ -498,6 +519,7 @@ export default function AdminDashboard() {
         module: 'vendors',
         items: [
           { id: 'vendors', label: 'Vendor List - Add/Edit/Settings' },
+          { id: 'vendors-add', label: 'Add Vendor' },
           { id: 'vendors-txn', label: 'Vendor TXN - Add/Pull' },
           { id: 'vendors-req-res', label: 'Request/Response' },
           { id: 'vendors-due', label: 'Due Amount' },
@@ -779,32 +801,79 @@ export default function AdminDashboard() {
     }
   }
 
-  function openCreateVendor() {
-    setEditingVendorId(null);
-    setVendorForm(EMPTY_VENDOR_FORM);
-    setVendorModalOpen(true);
-  }
+  function buildVendorFormState(vendor) {
+    const fallbackUrls = DEFAULT_VENDOR_URL_ROWS.map((row) => {
+      if (row.url_type === 'RechargeRequest') {
+        return {
+          ...row,
+          url: vendor.api_url || '',
+          method: vendor.recharge_method || 'POST',
+          response_type: vendor.recharge_response_type || 'JSON (application/json)',
+          post_parameter: vendor.recharge_post_params || '',
+        };
+      }
+      if (row.url_type === 'BalanceCheck') {
+        return {
+          ...row,
+          url: vendor.balance_check_url || '',
+          method: vendor.balance_method || 'GET',
+          response_type: vendor.balance_response_type || 'JSON (application/json)',
+          post_parameter: vendor.balance_post_params || '',
+        };
+      }
+      if (row.url_type === 'StatusCheck') {
+        return {
+          ...row,
+          url: vendor.status_check_url || '',
+          method: vendor.status_method || 'GET',
+          response_type: vendor.status_response_type || 'JSON (application/json)',
+          post_parameter: vendor.status_post_params || '',
+        };
+      }
+      if (row.url_type === 'CallBack') {
+        return { ...row, url: `/api/webhooks/vendor/${vendor.id}` };
+      }
+      if (row.url_type === 'ComplainRequest') {
+        return { ...row, url: vendor.complaint_api_url || '' };
+      }
+      if (row.url_type === 'Complaint Callback') {
+        return { ...row, url: `/api/webhooks/vendor/${vendor.id}/complaint` };
+      }
+      return { ...row };
+    });
 
-  function openEditVendor(vendor) {
-    setEditingVendorId(vendor.id);
-    setVendorForm({
+    const resolvedUrls =
+      Array.isArray(vendor.vendor_urls) && vendor.vendor_urls.length === 8
+        ? vendor.vendor_urls.map((r, idx) => ({ ...DEFAULT_VENDOR_URL_ROWS[idx], ...r }))
+        : fallbackUrls;
+
+    return {
       name: vendor.name || '',
       vendor_type: vendor.vendor_type || 'WebApi',
       login_id: vendor.login_id || '',
       api_password: vendor.api_password || '',
       api_token: vendor.api_token || '',
-      min_amount: Number(vendor.min_amount ?? 0),
+      min_amount: Number(vendor.min_amount ?? 0).toFixed(2),
+      check_count: Number(vendor.check_count ?? 0),
+      callback_delay: Number(vendor.callback_delay ?? 0),
+      resend_count: Number(vendor.resend_count ?? 0),
+      req_gap: Number(vendor.req_gap ?? 0),
+      contact_person: vendor.contact_person || '',
+      contact_no: vendor.contact_no || '',
+      email_id: vendor.email_id || '',
+      full_address: vendor.full_address || '',
+      request_date: vendor.request_date || '',
       api_url: vendor.api_url || '',
       recharge_method: vendor.recharge_method || 'POST',
-      recharge_response_type: vendor.recharge_response_type || 'JSON',
+      recharge_response_type: vendor.recharge_response_type || 'JSON (application/json)',
       recharge_post_params: vendor.recharge_post_params || '',
       status_check_url: vendor.status_check_url || '',
       status_method: vendor.status_method || 'GET',
-      status_response_type: vendor.status_response_type || 'JSON',
+      status_response_type: vendor.status_response_type || 'JSON (application/json)',
       status_post_params: vendor.status_post_params || '',
       balance_check_url: vendor.balance_check_url || '',
       balance_method: vendor.balance_method || 'GET',
-      balance_response_type: vendor.balance_response_type || 'JSON',
+      balance_response_type: vendor.balance_response_type || 'JSON (application/json)',
       balance_post_params: vendor.balance_post_params || '',
       complaint_api_url: vendor.complaint_api_url || '',
       api_key: vendor.api_key || '',
@@ -813,8 +882,31 @@ export default function AdminDashboard() {
       remark: vendor.remark || '',
       is_active: Boolean(vendor.is_active),
       whatsapp_number: vendor.whatsapp_number || '',
+      vendor_urls: resolvedUrls,
+    };
+  }
+
+  function openCreateVendor() {
+    setEditingVendorId(null);
+    setVendorForm({
+      ...EMPTY_VENDOR_FORM,
+      vendor_urls: DEFAULT_VENDOR_URL_ROWS.map((r) => ({ ...r })),
     });
-    setVendorModalOpen(true);
+    handleTabChange('vendors-add');
+  }
+
+  async function openEditVendor(vendor) {
+    setEditingVendorId(vendor.id);
+    setVendorForm(buildVendorFormState(vendor));
+    handleTabChange('vendors-edit');
+    try {
+      const { data } = await client.get(`/admin/vendors/${vendor.id}`);
+      if (data?.vendor) {
+        setVendorForm(buildVendorFormState(data.vendor));
+      }
+    } catch {
+      // Keep prefilled state if quick refresh fails
+    }
   }
 
   async function handleVendorSubmit(e) {
@@ -825,6 +917,10 @@ export default function AdminDashboard() {
       ...vendorForm,
       priority: Number(vendorForm.priority),
       min_amount: Number(vendorForm.min_amount || 0),
+      check_count: Number(vendorForm.check_count || 0),
+      callback_delay: Number(vendorForm.callback_delay || 0),
+      resend_count: Number(vendorForm.resend_count || 0),
+      req_gap: Number(vendorForm.req_gap || 0),
       low_bal_alert: Number(vendorForm.low_bal_alert || 0),
       is_active: vendorForm.is_active ? 1 : 0,
     };
@@ -836,7 +932,8 @@ export default function AdminDashboard() {
         await client.post('/admin/vendors', payload);
         setBanner({ type: 'success', text: 'Vendor created successfully.' });
       }
-      setVendorModalOpen(false);
+      setEditingVendorId(null);
+      handleTabChange('vendors');
       await loadAll(true);
     } catch (err) {
       setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to save vendor') });
@@ -1690,6 +1787,20 @@ export default function AdminDashboard() {
         <AdminSwitchBackupRoutesSection vendors={vendors} onBanner={setBanner} />
       )}
 
+      {(activeTab === 'vendors-add' || activeTab === 'vendors-edit') && (
+        <AdminVendorFormPage
+          editingVendorId={activeTab === 'vendors-edit' ? editingVendorId : null}
+          vendorForm={vendorForm}
+          setVendorForm={setVendorForm}
+          saving={vendorSaving}
+          onSubmit={handleVendorSubmit}
+          onCancel={() => {
+            setEditingVendorId(null);
+            handleTabChange('vendors');
+          }}
+        />
+      )}
+
       {activeTab === 'vendors' && (
         <AdminVendorListSection
           vendors={vendors}
@@ -2090,15 +2201,6 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      <AdminVendorEditModal
-        open={vendorModalOpen}
-        editingVendorId={editingVendorId}
-        vendorForm={vendorForm}
-        setVendorForm={setVendorForm}
-        saving={vendorSaving}
-        onClose={() => setVendorModalOpen(false)}
-        onSubmit={handleVendorSubmit}
-      />
       <AdminAiChatbox
         alertBadgeCount={
           highRiskAuditCount +
