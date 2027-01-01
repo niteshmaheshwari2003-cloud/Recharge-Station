@@ -17,6 +17,9 @@ const {
   RechargeRequestError,
   executeRechargeRequest,
 } = require('./services/rechargeService');
+const { validateExtRechargeAmount } = require('./services/planService');
+
+const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 const { getJwtSecret, verifyToken, requireKycApproved } = require('./middleware/auth');
 const kycRoutes = require('./routes/kycRoutes');
 const { attachSocketServer, isOriginAllowed } = require('./services/socketService');
@@ -145,13 +148,34 @@ async function resolveUser(req) {
 async function handleRechargeSubmit(req, res) {
   const mobile = typeof req.body?.mobile === 'string' ? req.body.mobile.trim() : '';
   const operator = typeof req.body?.operator === 'string' ? req.body.operator.trim() : '';
+  const circle =
+    typeof req.body?.circle === 'string' && req.body.circle.trim() !== ''
+      ? req.body.circle.trim()
+      : 'ALL';
   const parsedAmount = Number(req.body?.amount);
   const amount = Math.round(parsedAmount * 100) / 100;
 
-  if (!mobile || !operator || !Number.isFinite(amount) || amount <= 0) {
+  if (!MOBILE_NUMBER_REGEX.test(mobile)) {
     return res.status(400).json({
-      status: 'ERROR',
-      message: 'Valid mobile, operator, and positive amount are required',
+      status: 'FAILED',
+      error_code: 'INVALID_MOBILE',
+      message: 'Please enter a valid 10-digit mobile number',
+    });
+  }
+
+  if (!operator) {
+    return res.status(400).json({
+      status: 'FAILED',
+      error_code: 'INVALID_PARAMETERS',
+      message: 'Operator is required.',
+    });
+  }
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({
+      status: 'FAILED',
+      error_code: 'INVALID_PLAN_AMOUNT',
+      message: 'Please select a valid recharge plan amount',
     });
   }
 
@@ -161,6 +185,15 @@ async function handleRechargeSubmit(req, res) {
       return res.status(401).json({
         status: 'UNAUTHORIZED',
         message: 'Valid x-api-key or user_id is required',
+      });
+    }
+
+    const planCheck = await validateExtRechargeAmount({ operator, circle, amount });
+    if (!planCheck.valid) {
+      return res.status(400).json({
+        status: 'FAILED',
+        error_code: planCheck.errorCode || 'INVALID_PLAN_AMOUNT',
+        message: planCheck.message || 'Please select a valid recharge plan amount',
       });
     }
 

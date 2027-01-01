@@ -23,6 +23,7 @@ const DTH_OPERATORS = [
 ];
 
 const DTH_CODES = new Set(DTH_OPERATORS.map((o) => o.code));
+const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 
 export default function PartnerNewRechargeSection({
   transactions = [],
@@ -38,6 +39,10 @@ export default function PartnerNewRechargeSection({
   const [circle, setCircle] = useState('MP & CG');
   const [amount, setAmount] = useState('');
   const [selectedPlan, setSelectedPlan] = useState(null);
+  const [mobileError, setMobileError] = useState('');
+  const [amountError, setAmountError] = useState('');
+  const [activePlans, setActivePlans] = useState([]);
+  const [plansLoaded, setPlansLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [walletBalance, setWalletBalance] = useState(() => Number(user?.wallet_balance ?? 0));
@@ -94,6 +99,27 @@ export default function PartnerNewRechargeSection({
     loadMatchedStock(operator, serviceType === 'DTH' ? 'ALL' : circle);
   }, [operator, circle, serviceType, loadMatchedStock]);
 
+  const loadActivePlans = useCallback(async (op, circ) => {
+    try {
+      const { data } = await client.get('/plans', {
+        params: { operator: op, circle: circ || 'ALL' },
+      });
+      const plansList = Array.isArray(data?.plans) ? data.plans : [];
+      setActivePlans(plansList);
+      setPlansLoaded(true);
+      return plansList;
+    } catch {
+      setActivePlans([]);
+      setPlansLoaded(false);
+      return [];
+    }
+  }, []);
+
+  useEffect(() => {
+    setPlansLoaded(false);
+    loadActivePlans(operator, serviceType === 'DTH' ? 'ALL' : circle);
+  }, [operator, circle, serviceType, loadActivePlans]);
+
   useEffect(() => {
     const sock = getSocket();
     if (!sock) return undefined;
@@ -125,6 +151,8 @@ export default function PartnerNewRechargeSection({
   function handleServiceTypeChange(nextType) {
     setServiceType(nextType);
     setSelectedPlan(null);
+    setMobileError('');
+    setAmountError('');
     if (nextType === 'DTH') {
       setOperator(DTH_OPERATORS[0].code);
       setCircle('ALL');
@@ -162,7 +190,34 @@ export default function PartnerNewRechargeSection({
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!mobile.trim() || numericAmount <= 0) return;
+    setMobileError('');
+    setAmountError('');
+
+    const cleanMobile = mobile.trim();
+    if (!MOBILE_NUMBER_REGEX.test(cleanMobile)) {
+      const msg = 'Please enter a valid 10-digit mobile number';
+      setMobileError(msg);
+      onBanner?.({ type: 'error', text: msg });
+      return;
+    }
+
+    let plansToCheck = activePlans;
+    if (!plansLoaded) {
+      plansToCheck = await loadActivePlans(operator, serviceType === 'DTH' ? 'ALL' : circle);
+    }
+
+    const isValidPlanAmount =
+      numericAmount > 0 &&
+      plansToCheck.some(
+        (p) => Math.round(Number(p.amount ?? p.price) * 100) === Math.round(numericAmount * 100)
+      );
+
+    if (!isValidPlanAmount) {
+      const msg = 'Please select a valid recharge plan amount';
+      setAmountError(msg);
+      onBanner?.({ type: 'error', text: msg });
+      return;
+    }
 
     if (insufficientBalance) {
       onBanner?.({
@@ -259,11 +314,22 @@ export default function PartnerNewRechargeSection({
                 <input
                   type="text"
                   required
+                  maxLength={10}
                   value={mobile}
-                  onChange={(e) => setMobile(e.target.value)}
+                  onChange={(e) => {
+                    setMobile(e.target.value);
+                    setMobileError('');
+                  }}
                   placeholder={serviceType === 'DTH' ? 'e.g., 1234567890' : 'e.g., 9876543210'}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 ${
+                    mobileError
+                      ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-100'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-100'
+                  }`}
                 />
+                {mobileError && (
+                  <p className="mt-1 text-xs font-semibold text-rose-600">{mobileError}</p>
+                )}
               </div>
 
               <div>
@@ -275,6 +341,7 @@ export default function PartnerNewRechargeSection({
                   onChange={(e) => {
                     setOperator(e.target.value);
                     setSelectedPlan(null);
+                    setAmountError('');
                   }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 >
@@ -337,10 +404,18 @@ export default function PartnerNewRechargeSection({
                   onChange={(e) => {
                     setAmount(e.target.value);
                     setSelectedPlan(null);
+                    setAmountError('');
                   }}
                   placeholder={serviceType === 'DTH' ? '300' : '199'}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 ${
+                    amountError
+                      ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-100'
+                      : 'border-slate-300 focus:border-blue-600 focus:ring-blue-100'
+                  }`}
                 />
+                {amountError && (
+                  <p className="mt-1 text-xs font-semibold text-rose-600">{amountError}</p>
+                )}
                 {selectedPlan && (
                   <div className="mt-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] text-blue-900 flex items-start justify-between gap-2">
                     <div>
@@ -560,6 +635,7 @@ export default function PartnerNewRechargeSection({
             setAmount(String(resolved));
           }
           setSelectedPlan(plan && typeof plan === 'object' ? plan : null);
+          setAmountError('');
           setPlanModalState({ open: false, mode: 'browse' });
         }}
         onClose={() => setPlanModalState({ open: false, mode: 'browse' })}
