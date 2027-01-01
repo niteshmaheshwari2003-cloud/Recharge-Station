@@ -12,6 +12,13 @@ const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/a
 const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
 const { ensureOperatorStocksSetup } = require('../services/stockService');
 const { getPendingKycCount } = require('../services/kycService');
+const {
+  ensureUserConfigSchema,
+  normalizeUserRole,
+  formatAdminUserRecord,
+} = require('../services/userConfigService');
+const { ensureUserApiCredential } = require('./developerApiRoutes');
+const crypto = require('crypto');
 
 const router = express.Router();
 
@@ -27,23 +34,25 @@ router.use(verifyToken, requireAdmin);
 
 router.get('/users', async (req, res) => {
   try {
+    await ensureUserConfigSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, role, is_active, two_factor_enabled, email_otp_enabled,
-              wallet_balance, api_key, created_at, updated_at
-       FROM users
-       WHERE role = 'RETAILER'
-       ORDER BY id DESC`
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+              u.is_active, u.is_locked, u.assigned_vendor_id,
+              u.two_factor_enabled, u.email_otp_enabled,
+              u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
+              u.created_at, u.updated_at,
+              ac.api_key AS cred_api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips, ac.is_api_enabled,
+              ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
+              ac.last_used_at
+       FROM users u
+       LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       ORDER BY u.id DESC`
     );
 
     return res.status(200).json({
       status: 'OK',
-      users: rows.map((row) => ({
-        ...row,
-        is_active: Boolean(row.is_active),
-        two_factor_enabled: Boolean(row.two_factor_enabled),
-        email_otp_enabled: Boolean(row.email_otp_enabled),
-        wallet_balance: Number(row.wallet_balance),
-      })),
+      users: rows.map(formatAdminUserRecord),
     });
   } catch (err) {
     console.error('Admin list users error:', err);
@@ -51,6 +60,252 @@ router.get('/users', async (req, res) => {
       status: 'ERROR',
       message: 'Internal server error',
     });
+  }
+});
+
+router.get('/users/:id', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    await ensureUserApiCredential(targetUserId);
+    const [rows] = await pool.execute(
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+              u.is_active, u.is_locked, u.assigned_vendor_id,
+              u.two_factor_enabled, u.email_otp_enabled,
+              u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
+              u.created_at, u.updated_at,
+              ac.api_key AS cred_api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips, ac.is_api_enabled,
+              ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
+              ac.last_used_at
+       FROM users u
+       LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    return res.status(200).json({
+      status: 'OK',
+      user: formatAdminUserRecord(rows[0]),
+    });
+  } catch (err) {
+    console.error('Admin get user error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/users/:id', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const [existingRows] = await pool.execute('SELECT * FROM users WHERE id = ? LIMIT 1', [
+      targetUserId,
+    ]);
+    if (existingRows.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const cur = existingRows[0];
+    const body = req.body || {};
+
+    const name = body.name !== undefined ? String(body.name).trim() : cur.name;
+    const email =
+      body.email !== undefined ? (String(body.email).trim() || null) : cur.email;
+    const phone =
+      body.phone !== undefined ? (String(body.phone).trim() || null) : cur.phone;
+    const username =
+      body.username !== undefined ? (String(body.username).trim() || null) : cur.username;
+    const role = body.role !== undefined ? normalizeUserRole(body.role, cur.role) : cur.role;
+    const packagePlan =
+      body.package_plan !== undefined
+        ? String(body.package_plan).trim() || 'Standard'
+        : cur.package_plan || 'Standard';
+    const blockAmount =
+      body.block_amount !== undefined
+        ? Math.max(0, Math.round(Number(body.block_amount || 0) * 100) / 100)
+        : Number(cur.block_amount || 0);
+    const creditLimit =
+      body.credit_limit !== undefined
+        ? Math.max(0, Math.round(Number(body.credit_limit || 0) * 100) / 100)
+        : Number(cur.credit_limit || 0);
+    const isActive =
+      body.is_active !== undefined
+        ? body.is_active === true || Number(body.is_active) === 1
+          ? 1
+          : 0
+        : cur.is_active;
+    const isLocked =
+      body.is_locked !== undefined
+        ? body.is_locked === true || Number(body.is_locked) === 1
+          ? 1
+          : 0
+        : Number(cur.is_locked || 0);
+    const assignedVendorId =
+      body.assigned_vendor_id !== undefined
+        ? body.assigned_vendor_id && Number(body.assigned_vendor_id) > 0
+          ? Number(body.assigned_vendor_id)
+          : null
+        : cur.assigned_vendor_id;
+
+    if (!name) {
+      return res.status(400).json({ status: 'ERROR', message: 'User name is required' });
+    }
+
+    const cred = await ensureUserApiCredential(targetUserId);
+    const nextApiKey =
+      typeof body.api_key === 'string' && body.api_key.trim() !== ''
+        ? body.api_key.trim().slice(0, 128)
+        : cred?.api_key || cur.api_key;
+    const hKey =
+      body.h_key !== undefined ? (String(body.h_key).trim() || null) : cred?.h_key || null;
+    const hPass =
+      body.h_pass !== undefined ? (String(body.h_pass).trim() || null) : cred?.h_pass || null;
+    const rawAllowedIps =
+      body.allowed_ips !== undefined
+        ? body.allowed_ips
+        : body.whitelisted_ips !== undefined
+        ? body.whitelisted_ips
+        : cred?.allowed_ips || cred?.whitelisted_ips || '';
+    const allowedIps = typeof rawAllowedIps === 'string'
+      ? rawAllowedIps
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(', ') || null
+      : null;
+    const isApiEnabled =
+      body.is_api_enabled !== undefined
+        ? body.is_api_enabled === true || Number(body.is_api_enabled) === 1
+          ? 1
+          : 0
+        : Number(cred?.is_api_enabled ?? (role === 'APIUSER' ? 1 : 0));
+    const callbackUrl =
+      body.callback_url !== undefined
+        ? String(body.callback_url || '').trim().slice(0, 512) || null
+        : cred?.callback_url || null;
+    const complaintCallbackUrl =
+      body.complaint_callback_url !== undefined
+        ? String(body.complaint_callback_url || '').trim().slice(0, 512) || null
+        : cred?.complaint_callback_url || null;
+    const dmtCallbackUrl =
+      body.dmt_callback_url !== undefined
+        ? String(body.dmt_callback_url || '').trim().slice(0, 512) || null
+        : cred?.dmt_callback_url || null;
+
+    await pool.execute(
+      `UPDATE users
+       SET name = ?, email = ?, phone = ?, username = ?, role = ?, package_plan = ?,
+           block_amount = ?, credit_limit = ?, is_active = ?, is_locked = ?,
+           assigned_vendor_id = ?, api_key = ?
+       WHERE id = ?`,
+      [
+        name,
+        email,
+        phone,
+        username,
+        role,
+        packagePlan,
+        blockAmount,
+        creditLimit,
+        isActive,
+        isLocked,
+        assignedVendorId,
+        nextApiKey,
+        targetUserId,
+      ]
+    );
+
+    await pool.execute(
+      `UPDATE api_credentials
+       SET api_key = ?, h_key = ?, h_pass = ?, allowed_ips = ?, whitelisted_ips = ?,
+           is_api_enabled = ?, callback_url = ?, complaint_callback_url = ?, dmt_callback_url = ?
+       WHERE user_id = ?`,
+      [
+        nextApiKey,
+        hKey,
+        hPass,
+        allowedIps,
+        allowedIps,
+        isApiEnabled,
+        callbackUrl,
+        complaintCallbackUrl,
+        dmtCallbackUrl,
+        targetUserId,
+      ]
+    );
+
+    const [updatedRows] = await pool.execute(
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+              u.is_active, u.is_locked, u.assigned_vendor_id,
+              u.two_factor_enabled, u.email_otp_enabled,
+              u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
+              u.created_at, u.updated_at,
+              ac.api_key AS cred_api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips, ac.is_api_enabled,
+              ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
+              ac.last_used_at
+       FROM users u
+       LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      message: `Updated user ${name} (#${targetUserId}).`,
+      user: formatAdminUserRecord(updatedRows[0]),
+    });
+  } catch (err) {
+    console.error('Admin update user error:', err);
+    return res.status(500).json({ status: 'ERROR', message: err.message || 'Internal server error' });
+  }
+});
+
+router.post('/users/:id/regenerate-api-key', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const cred = await ensureUserApiCredential(targetUserId);
+    if (!cred) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const nextKey = `sk_live_${crypto.randomBytes(24).toString('hex')}`;
+    await Promise.all([
+      pool.execute('UPDATE api_credentials SET api_key = ? WHERE user_id = ?', [
+        nextKey,
+        targetUserId,
+      ]),
+      pool.execute('UPDATE users SET api_key = ? WHERE id = ?', [nextKey, targetUserId]),
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      user_id: targetUserId,
+      api_key: nextKey,
+      message: 'API Key regenerated successfully.',
+    });
+  } catch (err) {
+    console.error('Regenerate user API key error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 

@@ -1,9 +1,32 @@
 const axios = require('axios');
 const pool = require('../config/db');
 
+const CALLBACK_PLACEHOLDERS = ['[SSS]', '[OOO]', '[TTT]', '[RRR]', '[MMM]', '[AAA]'];
+
+function hasCallbackPlaceholders(url) {
+  const s = String(url || '');
+  return CALLBACK_PLACEHOLDERS.some((tok) => s.includes(tok));
+}
+
+function replaceCallbackPlaceholders(urlTemplate, row) {
+  const amountNum = Number(row.amount || 0);
+  const amountStr = Number.isFinite(amountNum) ? String(amountNum) : '';
+  const txnRef = row.user_req_id || row.our_txn_id || row.txn_id || '';
+  const opRef = row.op_txn_id || row.op_ref_id || '';
+
+  return String(urlTemplate || '')
+    .replace(/\[SSS\]/g, encodeURIComponent(String(row.status || '')))
+    .replace(/\[OOO\]/g, encodeURIComponent(String(row.operator || '')))
+    .replace(/\[TTT\]/g, encodeURIComponent(String(txnRef)))
+    .replace(/\[RRR\]/g, encodeURIComponent(String(opRef)))
+    .replace(/\[MMM\]/g, encodeURIComponent(String(row.mobile || '')))
+    .replace(/\[AAA\]/g, encodeURIComponent(amountStr));
+}
+
 /**
  * Send a non-blocking outbound status webhook to an API user's callback_url
  * when their recharge settles to SUCCESS or FAILED.
+ * Supports placeholder GET URLs ([SSS], [OOO], [TTT], [RRR], [MMM], [AAA]) or standard POST JSON.
  */
 async function dispatchUserCallback(txnId) {
   try {
@@ -26,6 +49,12 @@ async function dispatchUserCallback(txnId) {
     const callbackUrl = String(row.callback_url || '').trim();
     if (!/^https?:\/\//i.test(callbackUrl)) return;
 
+    if (hasCallbackPlaceholders(callbackUrl)) {
+      const resolvedUrl = replaceCallbackPlaceholders(callbackUrl, row);
+      await axios.get(resolvedUrl, { timeout: 6000 });
+      return;
+    }
+
     const payload = {
       our_txn_id: row.our_txn_id || row.txn_id,
       client_req_id: row.user_req_id || null,
@@ -38,7 +67,7 @@ async function dispatchUserCallback(txnId) {
       status_msg: row.status_msg || null,
     };
 
-    await axios.post(callbackUrl, payload, { timeout: 5000 });
+    await axios.post(callbackUrl, payload, { timeout: 6000 });
   } catch (err) {
     console.warn(`[UserCallback] Webhook failed for ${txnId}: ${err.message}`);
   }
@@ -52,6 +81,9 @@ function scheduleUserCallback(txnId) {
 }
 
 module.exports = {
+  CALLBACK_PLACEHOLDERS,
+  hasCallbackPlaceholders,
+  replaceCallbackPlaceholders,
   dispatchUserCallback,
   scheduleUserCallback,
 };

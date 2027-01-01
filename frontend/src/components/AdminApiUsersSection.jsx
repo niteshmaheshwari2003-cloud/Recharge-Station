@@ -4,11 +4,14 @@ import { useAutoRefresh } from '../context/AutoRefreshContext';
 import AutoRefreshControl from './AutoRefreshControl';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
-export default function AdminApiUsersSection({ onBanner }) {
+import AdminUserEditModal from './AdminUserEditModal';
+
+export default function AdminApiUsersSection({ vendors = [], onBanner }) {
   const { refreshEvent } = useAutoRefresh();
   const [apiUsers, setApiUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState('');
+  const [editUserId, setEditUserId] = useState(null);
 
   const loadApiUsers = useCallback(
     async (silent = false) => {
@@ -148,6 +151,13 @@ export default function AdminApiUsersSection({ onBanner }) {
                     <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                       <button
                         type="button"
+                        onClick={() => setEditUserId(u.user_id)}
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        Edit User
+                      </button>
+                      <button
+                        type="button"
                         disabled={busyId === `toggle-${u.user_id}`}
                         onClick={() => handleToggle(u)}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold border disabled:opacity-50 ${
@@ -174,6 +184,14 @@ export default function AdminApiUsersSection({ onBanner }) {
           </div>
         )}
       </div>
+
+      <AdminUserEditModal
+        userId={editUserId}
+        vendors={vendors}
+        onClose={() => setEditUserId(null)}
+        onSaved={() => loadApiUsers(true)}
+        onBanner={onBanner}
+      />
     </div>
   );
 }

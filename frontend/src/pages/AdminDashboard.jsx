@@ -51,6 +51,7 @@ import LiveStockSection from '../components/LiveStockSection';
 import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsSection';
 import AdminVendorEditModal from '../components/vendors/AdminVendorEditModal';
 import AdminVendorOpcodesSection from '../components/vendors/AdminVendorOpcodesSection';
+import AdminUserEditModal from '../components/AdminUserEditModal';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
 import AdminRetailerSalesReportSection from '../components/reports/AdminRetailerSalesReportSection';
@@ -175,6 +176,7 @@ export default function AdminDashboard() {
   const [walletAmount, setWalletAmount] = useState('');
   const [walletRemark, setWalletRemark] = useState('');
   const [walletSaving, setWalletSaving] = useState(false);
+  const [editUserModalId, setEditUserModalId] = useState(null);
 
   // Vendor modal state
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
@@ -950,6 +952,14 @@ export default function AdminDashboard() {
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <StatusBadge status={u.is_active ? 'ACTIVE' : 'PAUSED'} />
+                          {u.is_locked && (
+                            <span className="inline-flex items-center rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
+                              LOCKED
+                            </span>
+                          )}
+                          <span className="inline-flex items-center rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                            {u.role || 'RETAILER'}
+                          </span>
                           {isNegativeBalance && (
                             <span className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
                               DUES / NEGATIVE
@@ -965,6 +975,13 @@ export default function AdminDashboard() {
                         {formatINR(u.wallet_balance)}
                       </td>
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setEditUserModalId(u.id)}
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                        >
+                          Edit User
+                        </button>
                         {(u.two_factor_enabled || u.email_otp_enabled) && (
                           <button
                             type="button"
@@ -1517,7 +1534,9 @@ export default function AdminDashboard() {
 
       {activeTab === 'vendors-pack-comm' && <AdminMarginVendorSection onBanner={setBanner} />}
 
-      {activeTab === 'resellers-api-users' && <AdminApiUsersSection onBanner={setBanner} />}
+      {activeTab === 'resellers-api-users' && (
+        <AdminApiUsersSection vendors={vendors} onBanner={setBanner} />
+      )}
 
       {activeTab === 'users-kyc' && <AdminKycRequestsSection onBanner={setBanner} />}
 
@@ -1671,6 +1690,14 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+
+      <AdminUserEditModal
+        userId={editUserModalId}
+        vendors={vendors}
+        onClose={() => setEditUserModalId(null)}
+        onSaved={() => loadAll(true)}
+        onBanner={setBanner}
+      />
 
       <AdminVendorEditModal
         open={vendorModalOpen}

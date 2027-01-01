@@ -18,6 +18,7 @@ const {
   executeRechargeRequest,
 } = require('./services/rechargeService');
 const { validateExtRechargeAmount } = require('./services/planService');
+const { ensureUserConfigSchema } = require('./services/userConfigService');
 
 const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 const { getJwtSecret, verifyToken, requireKycApproved } = require('./middleware/auth');
@@ -116,10 +117,11 @@ app.use('/api/v1', developerApiRoutes);
  * Returns null if credentials are missing or invalid.
  */
 async function resolveUser(req) {
+  await ensureUserConfigSchema();
   const apiKey = req.headers['x-api-key'] || req.body?.api_key;
   if (typeof apiKey === 'string' && apiKey.trim() !== '') {
     const [rows] = await pool.execute(
-      'SELECT id, is_active FROM users WHERE api_key = ? LIMIT 1',
+      'SELECT id, is_active, is_locked, block_amount, credit_limit, assigned_vendor_id FROM users WHERE api_key = ? LIMIT 1',
       [apiKey.trim()]
     );
     return rows.length > 0 ? rows[0] : null;
@@ -131,7 +133,7 @@ async function resolveUser(req) {
     try {
       const decoded = jwt.verify(bearerMatch[1].trim(), getJwtSecret());
       const [rows] = await pool.execute(
-        'SELECT id, is_active FROM users WHERE id = ? LIMIT 1',
+        'SELECT id, is_active, is_locked, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
         [decoded.id]
       );
       return rows.length > 0 ? rows[0] : null;
@@ -143,7 +145,7 @@ async function resolveUser(req) {
   const userId = Number(req.body?.user_id);
   if (Number.isInteger(userId) && userId > 0) {
     const [rows] = await pool.execute(
-      'SELECT id, is_active FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, is_active, is_locked, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
       [userId]
     );
     return rows.length > 0 ? rows[0] : null;
@@ -207,6 +209,9 @@ async function handleRechargeSubmit(req, res) {
     const outcome = await executeRechargeRequest({
       userId: user.id,
       isUserActive: Boolean(user.is_active),
+      isUserLocked: Boolean(user.is_locked),
+      blockAmount: Number(user.block_amount || 0),
+      creditLimit: Number(user.credit_limit || 0),
       mobile,
       operator,
       circle: req.body?.circle || null,

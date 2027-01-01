@@ -28,6 +28,9 @@ class RechargeRequestError extends Error {
 async function executeRechargeRequest({
   userId,
   isUserActive,
+  isUserLocked = false,
+  blockAmount = 0,
+  creditLimit = 0,
   mobile,
   operator,
   circle = null,
@@ -68,6 +71,16 @@ async function executeRechargeRequest({
         'Your account/recharge access is paused by Admin.',
         {},
         'ACCOUNT_PAUSED'
+      );
+    }
+
+    if (isUserLocked) {
+      throw new RechargeRequestError(
+        403,
+        'FORBIDDEN',
+        'Your account is locked by Admin.',
+        {},
+        'ACCOUNT_LOCKED'
       );
     }
 
@@ -179,9 +192,10 @@ async function executeRechargeRequest({
       throw stockErr;
     }
 
+    const minKeepBalance = Math.max(0, Number(blockAmount || 0)) - Math.max(0, Number(creditLimit || 0));
     const [updateResult] = await conn.execute(
-      'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND wallet_balance >= ?',
-      [cleanAmount, userId, cleanAmount]
+      'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND (wallet_balance - ?) >= ?',
+      [cleanAmount, userId, cleanAmount, minKeepBalance]
     );
 
     if (updateResult.affectedRows === 0) {

@@ -439,11 +439,12 @@ async function processRechargeJob(job) {
   const { txn_id, user_id, mobile, operator, circle, amount, our_txn_id } = job.data;
 
   const [txnMetaRows] = await pool.execute(
-    `SELECT t.id, t.our_txn_id,
+    `SELECT t.id, t.our_txn_id, u.assigned_vendor_id,
             (SELECT COALESCE(MAX(ta.priority_order), 0)
              FROM transaction_attempts ta
              WHERE ta.transaction_id = t.id) AS max_attempt
      FROM transactions t
+     LEFT JOIN users u ON u.id = t.user_id
      WHERE t.txn_id = ?
      LIMIT 1`,
     [txn_id]
@@ -452,6 +453,8 @@ async function processRechargeJob(job) {
   const transactionId = txnMetaRows[0]?.id || null;
   const resolvedOurTxnId = txnMetaRows[0]?.our_txn_id || our_txn_id || txn_id;
   const attemptOffset = Number(txnMetaRows[0]?.max_attempt || 0);
+  const resolvedTargetVendorId =
+    job.data.target_vendor_id || txnMetaRows[0]?.assigned_vendor_id || null;
 
   const { status: finalStatus, opRefId, vendorId, vendorTxnId, opTxnId, statusMsg } =
     await callSupplier({
@@ -464,7 +467,7 @@ async function processRechargeJob(job) {
       operator,
       circle,
       amount,
-      target_vendor_id: job.data.target_vendor_id || null,
+      target_vendor_id: resolvedTargetVendorId,
     });
 
   if (finalStatus === 'PROCESSING') {

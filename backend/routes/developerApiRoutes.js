@@ -7,6 +7,7 @@ const {
   executeRechargeRequest,
 } = require('../services/rechargeService');
 const { validateExtRechargeAmount } = require('../services/planService');
+const { ensureUserConfigSchema } = require('../services/userConfigService');
 
 const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 
@@ -83,10 +84,14 @@ async function verifyApiKey(req, res, next) {
   }
 
   try {
+    await ensureUserConfigSchema();
     const [rows] = await pool.execute(
-      `SELECT ac.id AS cred_id, ac.user_id, ac.api_key, ac.whitelisted_ips,
-              ac.callback_url, ac.is_api_enabled,
-              u.id, u.name, u.email, u.role, u.is_active, u.wallet_balance
+      `SELECT ac.id AS cred_id, ac.user_id, ac.api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips,
+              ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
+              ac.is_api_enabled,
+              u.id, u.name, u.email, u.role, u.is_active, u.is_locked,
+              u.block_amount, u.credit_limit, u.assigned_vendor_id, u.wallet_balance
        FROM api_credentials ac
        JOIN users u ON u.id = ac.user_id
        WHERE ac.api_key = ?
@@ -109,6 +114,13 @@ async function verifyApiKey(req, res, next) {
       });
     }
 
+    if (Number(record.is_locked) === 1) {
+      return sendApiError(res, 403, {
+        errorCode: 'ACCOUNT_LOCKED',
+        message: 'Account is locked by Admin.',
+      });
+    }
+
     if (Number(record.is_api_enabled) !== 1) {
       return sendApiError(res, 403, {
         errorCode: 'API_DISABLED',
@@ -116,19 +128,42 @@ async function verifyApiKey(req, res, next) {
       });
     }
 
-    const whitelistRaw = String(record.whitelisted_ips || '').trim();
+    if (record.h_key && String(record.h_key).trim() !== '') {
+      const suppliedHKey = String(
+        req.headers['x-h-key'] || req.query?.hkey || req.query?.h_key || req.body?.hkey || req.body?.h_key || ''
+      ).trim();
+      if (suppliedHKey !== String(record.h_key).trim()) {
+        return sendApiError(res, 401, {
+          errorCode: 'INVALID_HKEY',
+          message: 'Invalid or missing HKey credential.',
+        });
+      }
+    }
+
+    if (record.h_pass && String(record.h_pass).trim() !== '') {
+      const suppliedHPass = String(
+        req.headers['x-h-pass'] || req.query?.hpass || req.query?.h_pass || req.body?.hpass || req.body?.h_pass || ''
+      ).trim();
+      if (suppliedHPass !== String(record.h_pass).trim()) {
+        return sendApiError(res, 401, {
+          errorCode: 'INVALID_HPASS',
+          message: 'Invalid or missing HPass credential.',
+        });
+      }
+    }
+
+    const whitelistRaw = String(record.allowed_ips || record.whitelisted_ips || '').trim();
     if (whitelistRaw !== '') {
       const allowedIps = whitelistRaw
         .split(',')
         .map((entry) => normalizeIp(entry))
         .filter(Boolean);
       const clientIp = getClientIp(req);
-      const isLocalDev = clientIp === '127.0.0.1' || clientIp === '::1';
 
-      if (allowedIps.length > 0 && !allowedIps.includes(clientIp) && !isLocalDev) {
+      if (allowedIps.length > 0 && !allowedIps.includes(clientIp)) {
         return sendApiError(res, 403, {
           errorCode: 'IP_NOT_WHITELISTED',
-          message: `Caller IP (${clientIp || 'unknown'}) is not in your whitelisted IPs.`,
+          message: `Caller IP (${clientIp || 'unknown'}) is not in allowed_ips.`,
         });
       }
     }
@@ -143,13 +178,20 @@ async function verifyApiKey(req, res, next) {
       email: record.email,
       role: record.role,
       is_active: Boolean(record.is_active),
+      is_locked: Boolean(record.is_locked),
+      block_amount: Number(record.block_amount || 0),
+      credit_limit: Number(record.credit_limit || 0),
+      assigned_vendor_id: record.assigned_vendor_id || null,
       wallet_balance: Number(record.wallet_balance),
     };
     req.apiCredential = {
       id: record.cred_id,
       api_key: record.api_key,
-      whitelisted_ips: record.whitelisted_ips,
+      whitelisted_ips: record.allowed_ips || record.whitelisted_ips,
+      allowed_ips: record.allowed_ips || record.whitelisted_ips,
       callback_url: record.callback_url,
+      complaint_callback_url: record.complaint_callback_url,
+      dmt_callback_url: record.dmt_callback_url,
       is_api_enabled: Boolean(record.is_api_enabled),
     };
 
@@ -234,6 +276,9 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
     const outcome = await executeRechargeRequest({
       userId: req.apiUser.id,
       isUserActive: req.apiUser.is_active,
+      isUserLocked: req.apiUser.is_locked,
+      blockAmount: req.apiUser.block_amount,
+      creditLimit: req.apiUser.credit_limit,
       mobile,
       operator,
       circle,
@@ -433,14 +478,18 @@ router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req
 // ==========================================
 router.get('/admin/api-users', verifyToken, requireAdmin, async (req, res) => {
   try {
+    await ensureUserConfigSchema();
     const [rows] = await pool.execute(
-      `SELECT u.id AS user_id, u.name, u.email, u.role, u.is_active AS is_user_active,
-              u.wallet_balance,
-              ac.id AS cred_id, ac.api_key, ac.whitelisted_ips, ac.callback_url,
+      `SELECT u.id AS user_id, u.name, u.email, u.phone, u.username, u.role,
+              u.package_plan, u.block_amount, u.credit_limit, u.assigned_vendor_id,
+              u.is_active AS is_user_active, u.is_locked, u.wallet_balance,
+              ac.id AS cred_id, ac.api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips, ac.callback_url,
+              ac.complaint_callback_url, ac.dmt_callback_url,
               COALESCE(ac.is_api_enabled, 0) AS is_api_enabled, ac.last_used_at
        FROM users u
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
-       WHERE u.role = 'RETAILER'
+       WHERE u.role IN ('RETAILER', 'DISTRIBUTOR', 'APIUSER')
        ORDER BY u.id ASC`
     );
 
@@ -448,12 +497,24 @@ router.get('/admin/api-users', verifyToken, requireAdmin, async (req, res) => {
       user_id: r.user_id,
       name: r.name,
       email: r.email,
+      phone: r.phone || '',
+      username: r.username || '',
+      role: r.role,
+      package_plan: r.package_plan || 'Standard',
+      block_amount: Number(r.block_amount || 0),
+      credit_limit: Number(r.credit_limit || 0),
+      assigned_vendor_id: r.assigned_vendor_id ? Number(r.assigned_vendor_id) : null,
       is_user_active: Boolean(r.is_user_active),
+      is_locked: Boolean(r.is_locked),
       wallet_balance: Number(r.wallet_balance),
       has_credential: Boolean(r.cred_id),
       api_key_prefix: r.api_key ? `${r.api_key.slice(0, 14)}...` : 'Not Generated',
-      whitelisted_ips: r.whitelisted_ips || '',
+      h_key: r.h_key || '',
+      whitelisted_ips: r.allowed_ips || r.whitelisted_ips || '',
+      allowed_ips: r.allowed_ips || r.whitelisted_ips || '',
       callback_url: r.callback_url || '',
+      complaint_callback_url: r.complaint_callback_url || '',
+      dmt_callback_url: r.dmt_callback_url || '',
       is_api_enabled: Boolean(r.is_api_enabled),
       last_used_at: r.last_used_at || null,
     }));
