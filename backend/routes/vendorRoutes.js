@@ -3,7 +3,7 @@ const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { seedVendorOperatorMargins } = require('../services/routingService');
-const { resolveVendorUrl } = require('../services/vendorService');
+const { resolveVendorUrl, ensureDemoLiveVendor } = require('../services/vendorService');
 const { emitStockUpdated } = require('../services/socketService');
 
 const router = express.Router();
@@ -328,6 +328,7 @@ router.get('/request-response', async (req, res) => {
 
 router.get('/', async (req, res) => {
   try {
+    await ensureDemoLiveVendor();
     const [rows] = await pool.execute(
       `SELECT ${VENDOR_SELECT_COLUMNS}
        FROM vendors

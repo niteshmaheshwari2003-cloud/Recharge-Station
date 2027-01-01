@@ -257,4 +257,10 @@ async function handleVendorWebhook(req, res) {
 router.post('/vendor/:vendorCode', handleVendorWebhook);
 router.get('/vendor/:vendorCode', handleVendorWebhook);
 
+const callbackRouter = express.Router();
+callbackRouter.post('/:vendorCode', handleVendorWebhook);
+callbackRouter.get('/:vendorCode', handleVendorWebhook);
+
+router.callbackRouter = callbackRouter;
+
 module.exports = router;

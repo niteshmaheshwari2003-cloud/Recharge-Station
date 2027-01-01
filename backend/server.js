@@ -45,6 +45,8 @@ const adminReportsRoutes = require('./routes/adminReportsRoutes');
 const aiAuditRoutes = require('./routes/aiAuditRoutes');
 const stockRoutes = require('./routes/stockRoutes');
 const planRoutes = require('./routes/planRoutes');
+const demoVendorRoutes = require('./routes/demoVendorRoutes');
+const { ensureDemoLiveVendor } = require('./services/vendorService');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
 const app = express();
@@ -81,6 +83,9 @@ app.use('/api/admin/plans', planRoutes.adminRouter);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);
+app.use('/api/v1/callbacks', webhookRoutes.callbackRouter);
+app.use('/api/callbacks', webhookRoutes.callbackRouter);
+app.use('/api/v1/demo-vendor', demoVendorRoutes);
 app.use('/api/v1/retailer', retailerReportRoutes);
 app.use('/api/retailer', retailerReportRoutes);
 app.use('/api/v1/partner', retailerReportRoutes);
@@ -411,4 +416,5 @@ attachSocketServer(httpServer);
 
 httpServer.listen(PORT, () => {
   console.log(`Recharge Station API + Socket.io listening on port ${PORT}`);
+  ensureDemoLiveVendor().catch(() => {});
 });

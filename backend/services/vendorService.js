@@ -70,8 +70,88 @@ function resolveVendorUrl(rawUrl, defaultPath) {
   }
 }
 
+let demoVendorInitPromise = null;
+
+const DEMO_VENDOR_DEFAULT_MARGINS = {
+  JIO: 2.5,
+  AIRTEL: 2.0,
+  VI: 3.0,
+  BSNL: 4.0,
+};
+
+/**
+ * Idempotently ensure a "Demo Live Vendor" row exists in `vendors`
+ * pointing to `/api/v1/demo-vendor/recharge` with realistic operator margins.
+ * Preserves existing admin edits/active toggle once created.
+ */
+async function ensureDemoLiveVendor() {
+  if (demoVendorInitPromise) return demoVendorInitPromise;
+
+  demoVendorInitPromise = (async () => {
+    try {
+      const port = Number(process.env.PORT) || 5000;
+      const baseOrigin = `http://127.0.0.1:${port}/api/v1/demo-vendor`;
+
+      const [existing] = await pool.execute(
+        `SELECT id
+         FROM vendors
+         WHERE vendor_code = 'demo-vendor' OR LOWER(name) = 'demo live vendor'
+         LIMIT 1`
+      );
+
+      let vendorId;
+      if (existing.length > 0) {
+        vendorId = existing[0].id;
+      } else {
+        const [ins] = await pool.execute(
+          `INSERT INTO vendors (
+             vendor_code, name, api_url, status_check_url, balance_check_url,
+             priority, is_active, remark, vendor_balance, balance_inr, v_bal_inr, low_bal_alert
+           )
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, 50000.00, 50000.00, 50000.00, 1000.00)`,
+          [
+            'demo-vendor',
+            'Demo Live Vendor',
+            `${baseOrigin}/recharge`,
+            `${baseOrigin}/status`,
+            `${baseOrigin}/balance`,
+            5,
+            'Built-in sandbox simulator: amt=100/.01 FAIL, amt=252/.02 PENDING+webhook, others SUCCESS',
+          ]
+        );
+        vendorId = ins.insertId;
+      }
+
+      const [existingMargins] = await pool.execute(
+        'SELECT operator_code FROM vendor_operator_margins WHERE vendor_id = ?',
+        [vendorId]
+      );
+      if (existingMargins.length === 0) {
+        for (const [opCode, pct] of Object.entries(DEMO_VENDOR_DEFAULT_MARGINS)) {
+          await pool.execute(
+            `INSERT IGNORE INTO vendor_operator_margins
+             (vendor_id, operator_code, vendor_margin_percent, is_enabled)
+             VALUES (?, ?, ?, 1)`,
+            [vendorId, opCode, pct]
+          );
+        }
+      }
+
+      return vendorId;
+    } catch (err) {
+      console.warn('[VendorService] ensureDemoLiveVendor skipped:', err.message);
+      return null;
+    } finally {
+      demoVendorInitPromise = null;
+    }
+  })();
+
+  return demoVendorInitPromise;
+}
+
 module.exports = {
   getActivePrimaryVendor,
   getVendorForOperator,
   resolveVendorUrl,
+  ensureDemoLiveVendor,
 };
