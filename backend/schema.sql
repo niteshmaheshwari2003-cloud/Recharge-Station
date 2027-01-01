@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS role_permissions (
   CONSTRAINT fk_role_permissions_role FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS packages (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL UNIQUE,
+  description VARCHAR(255) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS users (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(100) NOT NULL,
@@ -32,16 +40,30 @@ CREATE TABLE IF NOT EXISTS users (
   phone VARCHAR(20) NULL,
   company_id INT UNSIGNED NOT NULL DEFAULT 1,
   company_name VARCHAR(150) NULL,
+  firm_name VARCHAR(150) NULL,
+  gst_number VARCHAR(32) NULL,
+  gst_type_id VARCHAR(32) NULL DEFAULT 'ALL',
+  state_id VARCHAR(64) NULL,
+  address VARCHAR(500) NULL,
+  pincode VARCHAR(16) NULL,
   password_hash VARCHAR(255) NULL,
   role VARCHAR(64) NOT NULL DEFAULT 'RETAILER',
   role_id BIGINT UNSIGNED NULL,
   INDEX idx_users_role_id (role_id),
+  package_id BIGINT UNSIGNED NULL,
   package_plan VARCHAR(100) NULL DEFAULT 'Standard',
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   is_deleted TINYINT(1) NOT NULL DEFAULT 0,
   deleted_at DATETIME NULL,
   is_locked TINYINT(1) NOT NULL DEFAULT 0,
+  is_status_check TINYINT(1) NOT NULL DEFAULT 0,
+  is_logout TINYINT(1) NOT NULL DEFAULT 0,
   assigned_vendor_id BIGINT UNSIGNED NULL,
+  vendor_id BIGINT UNSIGNED NULL,
+  h_key VARCHAR(128) NULL,
+  h_pass VARCHAR(128) NULL,
+  recharge_callback_url VARCHAR(512) NULL,
+  complaint_callback_url VARCHAR(512) NULL,
   kyc_status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
   kyc_rejection_reason VARCHAR(500) NULL,
   token_version INT UNSIGNED NOT NULL DEFAULT 1,
@@ -55,6 +77,7 @@ CREATE TABLE IF NOT EXISTS users (
   last_low_balance_alert_at DATETIME NULL,
   wallet_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
   block_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+  block_amt DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
   credit_limit DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
   api_key VARCHAR(128) NOT NULL UNIQUE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

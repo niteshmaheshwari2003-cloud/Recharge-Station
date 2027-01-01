@@ -54,6 +54,7 @@ import AdminVendorFormPage, {
 } from '../components/vendors/AdminVendorFormPage';
 import AdminVendorOpcodesSection from '../components/vendors/AdminVendorOpcodesSection';
 import AdminUserEditModal from '../components/AdminUserEditModal';
+import AdminUserFormPage from '../components/AdminUserFormPage';
 import AdminRolesSection from '../components/AdminRolesSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
@@ -70,6 +71,8 @@ const SETTING_PATH_BY_TAB = {
   'common-route-setting': '/admin/common-route-setting',
   'users-kyc': '/admin/users/kyc',
   'users-roles': '/admin/roles',
+  'users-add': '/admin/users/add',
+  'users-edit': '/admin/users/edit',
   'purchase-complaints': '/admin/reports/complaints',
   'report-operator-pnl': '/admin/reports/operator-pnl',
   'report-retailer-sales': '/admin/reports/retailer-sales',
@@ -165,6 +168,8 @@ export default function AdminDashboard() {
   );
   const [users, setUsers] = useState([]);
   const [roles, setRoles] = useState([]);
+  const [packages, setPackages] = useState([]);
+  const [editingUserId, setEditingUserId] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [totalTransactions, setTotalTransactions] = useState(0);
   const [vendors, setVendors] = useState([]);
@@ -251,6 +256,7 @@ export default function AdminDashboard() {
       const [
         usersRes,
         rolesRes,
+        packagesRes,
         txnsRes,
         vendorsRes,
         alertsRes,
@@ -261,6 +267,7 @@ export default function AdminDashboard() {
       ] = await Promise.all([
         client.get('/admin/users').catch(() => ({ data: {} })),
         client.get('/admin/roles').catch(() => ({ data: {} })),
+        client.get('/admin/packages').catch(() => ({ data: {} })),
         client.get('/admin/transactions', { params: { limit: 10, page: 1 } }).catch(() => ({ data: {} })),
         client.get('/admin/vendors').catch(() => ({ data: {} })),
         client.get('/admin/vendors/failed-alerts').catch(() => ({ data: {} })),
@@ -271,8 +278,10 @@ export default function AdminDashboard() {
       ]);
       const loadedUsers = usersRes.data.users || [];
       const loadedRoles = rolesRes.data.roles || [];
+      const loadedPackages = packagesRes.data.packages || [];
       setUsers(loadedUsers);
       setRoles(loadedRoles);
+      setPackages(loadedPackages);
       if (loadedRoles.length > 0) {
         const defaultRole =
           loadedRoles.find((r) => String(r.name).toLowerCase() === 'retailer') || loadedRoles[0];
@@ -500,6 +509,7 @@ export default function AdminDashboard() {
         badges: pendingKycCount > 0 ? [pendingKycCount] : [],
         items: [
           { id: 'users', label: 'Users & Wallet', module: 'users' },
+          { id: 'users-add', label: 'Add User', module: 'users' },
           { id: 'resellers-manage', label: 'Add / Manage Partners', module: 'users' },
           { id: 'resellers-api-users', label: 'API Users', module: 'users' },
           {
@@ -1137,7 +1147,10 @@ export default function AdminDashboard() {
               </button>
               <button
                 type="button"
-                onClick={() => setAddUserModalOpen(true)}
+                onClick={() => {
+                  setEditingUserId(null);
+                  handleTabChange('users-add');
+                }}
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
               >
                 Add User +
@@ -1204,7 +1217,10 @@ export default function AdminDashboard() {
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setEditUserModalId(u.id)}
+                          onClick={() => {
+                            setEditingUserId(u.id);
+                            handleTabChange('users-edit');
+                          }}
                           className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                         >
                           Edit
@@ -1371,15 +1387,27 @@ export default function AdminDashboard() {
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-900">Manage Partners</h2>
-              <button
-                type="button"
-                onClick={() => setActiveTab('users')}
-                className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
-              >
-                Open Users & Wallet →
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUserId(null);
+                    handleTabChange('users-add');
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                >
+                  Open Full Onboarding Form +
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('users')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                >
+                  Open Users & Wallet →
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -1408,7 +1436,10 @@ export default function AdminDashboard() {
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setEditUserModalId(u.id)}
+                          onClick={() => {
+                            setEditingUserId(u.id);
+                            handleTabChange('users-edit');
+                          }}
                           className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
                         >
                           Edit
@@ -1453,6 +1484,25 @@ export default function AdminDashboard() {
             </div>
           </div>
         </div>
+      )}
+
+      {(activeTab === 'users-add' || activeTab === 'users-edit') && (
+        <AdminUserFormPage
+          userId={activeTab === 'users-edit' ? editingUserId : null}
+          vendors={vendors}
+          roles={roles}
+          packages={packages}
+          onCancel={() => {
+            setEditingUserId(null);
+            handleTabChange('users');
+          }}
+          onSaved={async () => {
+            setEditingUserId(null);
+            handleTabChange('users');
+            await loadAll(true);
+          }}
+          onBanner={setBanner}
+        />
       )}
 
       {activeTab === 'users-roles' && (
@@ -2023,6 +2073,7 @@ export default function AdminDashboard() {
         userId={editUserModalId}
         vendors={vendors}
         roles={roles}
+        packages={packages}
         onClose={() => setEditUserModalId(null)}
         onSaved={() => loadAll(true)}
         onBanner={setBanner}
