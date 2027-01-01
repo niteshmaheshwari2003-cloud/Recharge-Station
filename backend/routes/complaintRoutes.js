@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission, requireKycApproved } = require('../middleware/auth');
 const { checkVendorTransactionStatus } = require('../services/statusCheckService');
 const { autoResolvePendingComplaints } = require('../services/settlement');
 const { scheduleVendorComplaintForward } = require('../services/vendorComplaintService');
@@ -353,7 +353,7 @@ router.get('/complaints', verifyToken, requireKycApproved, async (req, res) => {
   }
 });
 
-router.get('/admin/complaints/pending-count', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/complaints/pending-count', verifyToken, requireAdmin, requirePermission('complaints', 'view'), async (req, res) => {
   try {
     const [rows] = await pool.execute(
       "SELECT COUNT(*) AS pending_count FROM complaints WHERE status IN ('PENDING', 'OPEN', 'IN_PROGRESS')"
@@ -371,7 +371,7 @@ router.get('/admin/complaints/pending-count', verifyToken, requireAdmin, async (
   }
 });
 
-router.get('/admin/complaints', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/complaints', verifyToken, requireAdmin, requirePermission('complaints', 'view'), async (req, res) => {
   const statusFilter =
     typeof req.query.status === 'string' && req.query.status.trim() !== ''
       ? req.query.status.trim().toUpperCase()
@@ -482,7 +482,7 @@ router.get('/admin/complaints', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/admin/complaints', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/complaints', verifyToken, requireAdmin, requirePermission('complaints', 'add'), async (req, res) => {
   const rawIdentifier =
     typeof req.body?.txn_id === 'string' || typeof req.body?.txn_id === 'number'
       ? String(req.body.txn_id).trim()
@@ -534,7 +534,7 @@ router.post('/admin/complaints', verifyToken, requireAdmin, async (req, res) => 
   }
 });
 
-router.put('/admin/complaints/:id', verifyToken, requireAdmin, async (req, res) => {
+router.put('/admin/complaints/:id', verifyToken, requireAdmin, requirePermission('complaints', 'edit'), async (req, res) => {
   const complaintId = Number(req.params.id);
   const nextStatus =
     typeof req.body?.status === 'string' ? req.body.status.trim().toUpperCase() : '';
@@ -582,7 +582,7 @@ router.put('/admin/complaints/:id', verifyToken, requireAdmin, async (req, res) 
   }
 });
 
-router.post('/admin/complaints/:id/auto-check', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/complaints/:id/auto-check', verifyToken, requireAdmin, requirePermission('complaints', 'edit'), async (req, res) => {
   const complaintId = Number(req.params.id);
   if (!Number.isInteger(complaintId) || complaintId <= 0) {
     return res.status(400).json({
@@ -661,7 +661,7 @@ router.post('/admin/complaints/:id/auto-check', verifyToken, requireAdmin, async
   }
 });
 
-router.put('/admin/complaints/:id/reject', verifyToken, requireAdmin, async (req, res) => {
+router.put('/admin/complaints/:id/reject', verifyToken, requireAdmin, requirePermission('complaints', 'edit'), async (req, res) => {
   const complaintId = Number(req.params.id);
   const adminRemark =
     typeof req.body?.admin_remark === 'string' ? req.body.admin_remark.trim().slice(0, 500) : '';

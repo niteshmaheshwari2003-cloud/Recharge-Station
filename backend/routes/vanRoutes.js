@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
 
 const router = express.Router();
@@ -327,7 +327,7 @@ router.post('/webhooks/van-credit', async (req, res) => {
   return res.status(result.httpStatus).json(result.body);
 });
 
-router.get('/admin/van-transactions', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/van-transactions', verifyToken, requireAdmin, requirePermission('wallet', 'view'), async (req, res) => {
   const modeFilter =
     typeof req.query.mode === 'string' && req.query.mode.trim() !== ''
       ? req.query.mode.trim().toUpperCase()
@@ -385,7 +385,7 @@ router.get('/admin/van-transactions', verifyToken, requireAdmin, async (req, res
   }
 });
 
-router.post('/admin/van/simulate-credit', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/van/simulate-credit', verifyToken, requireAdmin, requirePermission('wallet', 'edit'), async (req, res) => {
   let vanNumber = String(req.body?.van_number || '').trim().toUpperCase();
   const userId = req.body?.user_id ? Number(req.body.user_id) : null;
 

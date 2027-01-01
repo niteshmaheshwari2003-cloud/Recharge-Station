@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 const { ensureKycSchema } = require('../services/kycService');
 const { ensureUserConfigSchema } = require('../services/userConfigService');
+const { ensureRolesSchema, getRolePermissionsMap } = require('../services/roleService');
 
 function getJwtSecret() {
   const secret = process.env.JWT_SECRET;
@@ -34,8 +35,14 @@ async function verifyToken(req, res, next) {
     }
     await ensureKycSchema();
     await ensureUserConfigSchema();
+    await ensureRolesSchema();
     const [rows] = await pool.execute(
-      'SELECT id, name, email, role, is_active, is_deleted, kyc_status, kyc_rejection_reason, token_version FROM users WHERE id = ? LIMIT 1',
+      `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
+              u.is_active, u.is_deleted, u.kyc_status, u.kyc_rejection_reason, u.token_version
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?
+       LIMIT 1`,
       [decoded.id]
     );
 
@@ -69,7 +76,16 @@ async function verifyToken(req, res, next) {
       });
     }
 
-    req.user = user;
+    const resolvedRoleName = user.role_name || (user.role === 'ADMIN' ? 'SuperAdmin' : user.role);
+    const { isSuperAdmin, permissions } = await getRolePermissionsMap(user.role_id, resolvedRoleName);
+
+    req.user = {
+      ...user,
+      role_id: user.role_id ? Number(user.role_id) : null,
+      role_name: resolvedRoleName,
+      is_super_admin: isSuperAdmin,
+      permissions,
+    };
     return next();
   } catch (err) {
     return res.status(401).json({
@@ -90,6 +106,46 @@ function requireAdmin(req, res, next) {
     });
   }
   return next();
+}
+
+const VALID_ACTIONS = new Set(['view', 'add', 'edit', 'delete']);
+
+function resolveHttpMethodAction(method) {
+  const m = String(method || 'GET').toUpperCase();
+  if (m === 'POST') return 'add';
+  if (m === 'PUT' || m === 'PATCH') return 'edit';
+  if (m === 'DELETE') return 'delete';
+  return 'view';
+}
+
+function requirePermission(moduleName, action = 'view') {
+  const mod = String(moduleName || '').trim().toLowerCase();
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        status: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+    }
+    if (req.user.is_super_admin) {
+      return next();
+    }
+    const resolvedAction =
+      typeof action === 'function' ? action(req) : String(action || 'view').toLowerCase();
+    const act = VALID_ACTIONS.has(resolvedAction) ? resolvedAction : 'view';
+    const allowed = Boolean(req.user.permissions?.[mod]?.[`can_${act}`]);
+    if (!allowed) {
+      return res.status(403).json({
+        status: 'FORBIDDEN',
+        message: `You do not have ${act} permission for the "${mod}" module.`,
+      });
+    }
+    return next();
+  };
+}
+
+function requireModulePermission(moduleName) {
+  return requirePermission(moduleName, (req) => resolveHttpMethodAction(req.method));
 }
 
 function requireKycApproved(req, res, next) {
@@ -118,5 +174,7 @@ module.exports = {
   getJwtSecret,
   verifyToken,
   requireAdmin,
+  requirePermission,
+  requireModulePermission,
   requireKycApproved,
 };

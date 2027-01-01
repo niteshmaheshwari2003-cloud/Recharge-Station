@@ -47,6 +47,7 @@ const aiAuditRoutes = require('./routes/aiAuditRoutes');
 const stockRoutes = require('./routes/stockRoutes');
 const planRoutes = require('./routes/planRoutes');
 const demoVendorRoutes = require('./routes/demoVendorRoutes');
+const roleRoutes = require('./routes/roleRoutes');
 const { ensureDemoLiveVendor } = require('./services/vendorService');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
@@ -81,6 +82,8 @@ app.use('/api/v1/admin/reports', adminReportsRoutes);
 app.use('/api/admin/reports', adminReportsRoutes);
 app.use('/api/v1/admin/plans', planRoutes.adminRouter);
 app.use('/api/admin/plans', planRoutes.adminRouter);
+app.use('/api/v1/admin/roles', roleRoutes);
+app.use('/api/admin/roles', roleRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/webhooks', webhookRoutes);

@@ -1,6 +1,6 @@
 const express = require('express');
 const multer = require('multer');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission } = require('../middleware/auth');
 const { emitToRoom, emitAdminNavCounts } = require('../services/socketService');
 const {
   kycUploadMiddleware,
@@ -147,7 +147,7 @@ router.get('/kyc/documents/:userId/:docField', verifyToken, async (req, res) => 
 });
 
 // Admin: list Partner KYC requests
-router.get('/admin/kyc', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/kyc', verifyToken, requireAdmin, requirePermission('users', 'view'), async (req, res) => {
   try {
     const data = await listAdminKycRequests(req.query.status);
     return res.status(200).json({
@@ -164,7 +164,7 @@ router.get('/admin/kyc', verifyToken, requireAdmin, async (req, res) => {
 });
 
 // Admin: approve or reject a Partner KYC submission
-router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, requirePermission('users', 'edit'), async (req, res) => {
   const targetId = Number(req.params.id);
   if (!Number.isInteger(targetId) || targetId <= 0) {
     return res.status(400).json({

@@ -27,11 +27,12 @@ async function ensureUserConfigSchema() {
 
       const userAlters = [];
       const roleCol = userCols.find((c) => String(c.Field).toLowerCase() === 'role');
-      const roleType = String(roleCol?.Type || '').toUpperCase();
-      if (!roleType.includes("'DISTRIBUTOR'") || !roleType.includes("'APIUSER'")) {
-        userAlters.push(
-          "MODIFY COLUMN role ENUM('ADMIN', 'RETAILER', 'DISTRIBUTOR', 'APIUSER') NOT NULL DEFAULT 'RETAILER'"
-        );
+      const roleType = String(roleCol?.Type || '').toLowerCase();
+      if (roleType.startsWith('enum')) {
+        userAlters.push("MODIFY COLUMN role VARCHAR(64) NOT NULL DEFAULT 'RETAILER'");
+      }
+      if (!existingUserCols.has('role_id')) {
+        userAlters.push('ADD COLUMN role_id BIGINT UNSIGNED NULL AFTER role');
       }
 
       if (!existingUserCols.has('username')) {
@@ -103,6 +104,8 @@ function formatAdminUserRecord(row) {
     phone: row.phone || '',
     username: row.username || '',
     role: row.role || 'RETAILER',
+    role_id: row.role_id ? Number(row.role_id) : null,
+    role_name: row.role_name || row.role || 'RETAILER',
     package_plan: row.package_plan || 'Standard',
     block_amount: round2(row.block_amount),
     credit_limit: round2(row.credit_limit),

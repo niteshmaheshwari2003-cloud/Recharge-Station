@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission } = require('../middleware/auth');
 const { emitMarginUpdated } = require('../services/socketService');
 
 const router = express.Router();
@@ -32,7 +32,7 @@ router.get('/margins', verifyToken, async (req, res) => {
   }
 });
 
-router.post('/admin/margins', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/margins', verifyToken, requireAdmin, requirePermission('settings', 'edit'), async (req, res) => {
   const operatorCode = String(req.body?.operator_code || '').trim().toUpperCase();
   const parsedPercent = Number(req.body?.commission_percent ?? 0);
   const commissionPercent = Math.round(parsedPercent * 100) / 100;
@@ -76,7 +76,7 @@ router.post('/admin/margins', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.put('/admin/margins/:code', verifyToken, requireAdmin, async (req, res) => {
+router.put('/admin/margins/:code', verifyToken, requireAdmin, requirePermission('settings', 'edit'), async (req, res) => {
   const operatorCode = String(req.params.code || '').trim().toUpperCase();
   const parsedPercent = Number(req.body?.commission_percent);
   const commissionPercent = Math.round(parsedPercent * 100) / 100;

@@ -20,9 +20,19 @@ const CALLBACK_PLACEHOLDERS = [
   { token: '[AAA]', label: 'Amount' },
 ];
 
+const DEFAULT_FALLBACK_ROLES = [
+  { id: 'SuperAdmin', name: 'SuperAdmin' },
+  { id: 'Admin', name: 'Admin' },
+  { id: 'ApiUser', name: 'ApiUser' },
+  { id: 'Retailer', name: 'Retailer' },
+  { id: 'TEST API', name: 'TEST API' },
+  { id: 'Employee', name: 'Employee' },
+];
+
 export default function AdminUserEditModal({
   userId,
   vendors = [],
+  roles: propRoles = null,
   onClose,
   onSaved,
   onBanner,
@@ -31,12 +41,16 @@ export default function AdminUserEditModal({
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [copiedToken, setCopiedToken] = useState('');
+  const [rolesList, setRolesList] = useState(() =>
+    Array.isArray(propRoles) && propRoles.length > 0 ? propRoles : DEFAULT_FALLBACK_ROLES
+  );
   const [form, setForm] = useState({
     name: '',
     email: '',
     phone: '',
     username: '',
     role: 'RETAILER',
+    role_id: '',
     package_plan: 'Standard',
     block_amount: 0,
     credit_limit: 0,
@@ -57,18 +71,35 @@ export default function AdminUserEditModal({
     if (!userId) return undefined;
     let cancelled = false;
     setLoading(true);
-    client
-      .get(`/admin/users/${userId}`)
-      .then(({ data }) => {
+    Promise.all([
+      client.get(`/admin/users/${userId}`),
+      client.get('/admin/roles').catch(() => null),
+    ])
+      .then(([userRes, rolesRes]) => {
         if (cancelled) return;
-        const u = data?.user;
+        const fetchedRoles = rolesRes?.data?.roles;
+        if (Array.isArray(fetchedRoles) && fetchedRoles.length > 0) {
+          setRolesList(fetchedRoles);
+        } else if (Array.isArray(propRoles) && propRoles.length > 0) {
+          setRolesList(propRoles);
+        }
+        const u = userRes?.data?.user;
         if (!u) return;
+        const activeRoles =
+          Array.isArray(fetchedRoles) && fetchedRoles.length > 0 ? fetchedRoles : rolesList;
+        const matchedRole =
+          activeRoles.find((r) => u.role_id && Number(r.id) === Number(u.role_id)) ||
+          activeRoles.find(
+            (r) =>
+              String(r.name).toLowerCase() === String(u.role_name || u.role || '').toLowerCase()
+          );
         setForm({
           name: u.name || '',
           email: u.email || '',
           phone: u.phone || '',
           username: u.username || '',
-          role: u.role || 'RETAILER',
+          role: matchedRole?.name || u.role_name || u.role || 'Retailer',
+          role_id: u.role_id ? String(u.role_id) : matchedRole ? String(matchedRole.id) : '',
           package_plan: u.package_plan || 'Standard',
           block_amount: Number(u.block_amount ?? 0),
           credit_limit: Number(u.credit_limit ?? 0),
@@ -97,7 +128,7 @@ export default function AdminUserEditModal({
     return () => {
       cancelled = true;
     };
-  }, [userId, onBanner]);
+  }, [userId, onBanner, propRoles]);
 
   if (!userId) return null;
 
@@ -129,8 +160,11 @@ export default function AdminUserEditModal({
     setSaving(true);
     onBanner?.({ type: '', text: '' });
     try {
+      const parsedRoleId = Number(form.role_id);
       const payload = {
         ...form,
+        role_id: Number.isInteger(parsedRoleId) && parsedRoleId > 0 ? parsedRoleId : undefined,
+        role_name: form.role || undefined,
         block_amount: Number(form.block_amount || 0),
         credit_limit: Number(form.credit_limit || 0),
         assigned_vendor_id: form.assigned_vendor_id ? Number(form.assigned_vendor_id) : null,
@@ -258,14 +292,23 @@ export default function AdminUserEditModal({
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Role</label>
                   <select
-                    value={form.role}
-                    onChange={(e) => setForm((p) => ({ ...p, role: e.target.value }))}
+                    value={form.role_id || form.role}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const picked = rolesList.find((r) => String(r.id) === val);
+                      setForm((p) => ({
+                        ...p,
+                        role_id: picked && Number.isInteger(Number(picked.id)) ? String(picked.id) : '',
+                        role: picked ? picked.name : val,
+                      }));
+                    }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
-                    <option value="ADMIN">Admin</option>
-                    <option value="RETAILER">Retailer</option>
-                    <option value="DISTRIBUTOR">Distributor</option>
-                    <option value="APIUSER">ApiUser</option>
+                    {rolesList.map((r) => (
+                      <option key={r.id} value={String(r.id)}>
+                        {r.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

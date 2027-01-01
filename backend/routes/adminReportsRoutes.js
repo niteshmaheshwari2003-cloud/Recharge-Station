@@ -1,9 +1,9 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
 
 const router = express.Router();
-router.use(verifyToken, requireAdmin);
+router.use(verifyToken, requireAdmin, requireModulePermission('reports'));
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_STATUSES = new Set(['ACCEPTED', 'PENDING', 'SUCCESS', 'FAILED']);

@@ -52,6 +52,7 @@ import AdminVendorReportsSection from '../components/vendors/AdminVendorReportsS
 import AdminVendorEditModal from '../components/vendors/AdminVendorEditModal';
 import AdminVendorOpcodesSection from '../components/vendors/AdminVendorOpcodesSection';
 import AdminUserEditModal from '../components/AdminUserEditModal';
+import AdminRolesSection from '../components/AdminRolesSection';
 import AdminDayBookSection from '../components/daybook/AdminDayBookSection';
 import AdminOperatorPnlReportSection from '../components/reports/AdminOperatorPnlReportSection';
 import AdminRetailerSalesReportSection from '../components/reports/AdminRetailerSalesReportSection';
@@ -66,6 +67,7 @@ const SETTING_PATH_BY_TAB = {
   'purchase-recharge-report': '/admin/reports/recharges',
   'common-route-setting': '/admin/common-route-setting',
   'users-kyc': '/admin/users/kyc',
+  'users-roles': '/admin/roles',
   'purchase-complaints': '/admin/reports/complaints',
   'report-operator-pnl': '/admin/reports/operator-pnl',
   'report-retailer-sales': '/admin/reports/retailer-sales',
@@ -147,6 +149,7 @@ export default function AdminDashboard() {
     () => SETTING_TAB_BY_PATH[location.pathname] || 'overview'
   );
   const [users, setUsers] = useState([]);
+  const [roles, setRoles] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [totalTransactions, setTotalTransactions] = useState(0);
   const [vendors, setVendors] = useState([]);
@@ -193,9 +196,17 @@ export default function AdminDashboard() {
   const [invoiceMonth, setInvoiceMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [generatingInvoice, setGeneratingInvoice] = useState(false);
 
-  // Quick Add Retailer state
-  const [newRetailer, setNewRetailer] = useState({ name: '', email: '', password: '' });
+  // Quick Add User / Partner state
+  const [newRetailer, setNewRetailer] = useState({
+    name: '',
+    email: '',
+    phone: '',
+    password: '',
+    role_id: '',
+    role_name: 'Retailer',
+  });
   const [creatingRetailer, setCreatingRetailer] = useState(false);
+  const [addUserModalOpen, setAddUserModalOpen] = useState(false);
 
   // 2. Callbacks & memoized helpers below declarations they reference
   const handleTabChange = useCallback(
@@ -218,6 +229,7 @@ export default function AdminDashboard() {
     try {
       const [
         usersRes,
+        rolesRes,
         txnsRes,
         vendorsRes,
         alertsRes,
@@ -226,17 +238,27 @@ export default function AdminDashboard() {
         navCountsRes,
         fundsRes,
       ] = await Promise.all([
-        client.get('/admin/users'),
-        client.get('/admin/transactions', { params: { limit: 10, page: 1 } }),
-        client.get('/admin/vendors'),
-        client.get('/admin/vendors/failed-alerts'),
-        client.get('/invoices'),
-        client.get('/admin/switches'),
-        client.get('/admin/nav-counts'),
-        client.get('/fund-requests', { params: { status: 'PENDING' } }),
+        client.get('/admin/users').catch(() => ({ data: {} })),
+        client.get('/admin/roles').catch(() => ({ data: {} })),
+        client.get('/admin/transactions', { params: { limit: 10, page: 1 } }).catch(() => ({ data: {} })),
+        client.get('/admin/vendors').catch(() => ({ data: {} })),
+        client.get('/admin/vendors/failed-alerts').catch(() => ({ data: {} })),
+        client.get('/invoices').catch(() => ({ data: {} })),
+        client.get('/admin/switches').catch(() => ({ data: {} })),
+        client.get('/admin/nav-counts').catch(() => ({ data: {} })),
+        client.get('/fund-requests', { params: { status: 'PENDING' } }).catch(() => ({ data: {} })),
       ]);
       const loadedUsers = usersRes.data.users || [];
+      const loadedRoles = rolesRes.data.roles || [];
       setUsers(loadedUsers);
+      setRoles(loadedRoles);
+      if (loadedRoles.length > 0) {
+        const defaultRole =
+          loadedRoles.find((r) => String(r.name).toLowerCase() === 'retailer') || loadedRoles[0];
+        setNewRetailer((prev) =>
+          prev.role_id ? prev : { ...prev, role_id: String(defaultRole.id), role_name: defaultRole.name }
+        );
+      }
       setTransactions(txnsRes.data.transactions || []);
       setTotalTransactions(Number(txnsRes.data.total ?? (txnsRes.data.transactions || []).length));
       setVendors(vendorsRes.data.vendors || []);
@@ -433,12 +455,22 @@ export default function AdminDashboard() {
     };
   }, [users, totalTransactions, vendors]);
 
-  const adminNavGroups = useMemo(
-    () => [
+  const canViewModule = useCallback(
+    (modKey) => {
+      if (!user) return false;
+      if (user.is_super_admin || !user.permissions) return true;
+      return Boolean(user.permissions?.[modKey]?.can_view);
+    },
+    [user]
+  );
+
+  const adminNavGroups = useMemo(() => {
+    const groups = [
       {
         id: 'overview',
         label: 'Home',
         icon: 'home',
+        module: 'dashboard',
       },
       {
         id: 'reseller',
@@ -446,21 +478,24 @@ export default function AdminDashboard() {
         icon: 'users',
         badges: pendingKycCount > 0 ? [pendingKycCount] : [],
         items: [
-          { id: 'users', label: 'Users & Wallet' },
-          { id: 'resellers-manage', label: 'Add / Manage Partners' },
-          { id: 'resellers-api-users', label: 'API Users' },
+          { id: 'users', label: 'Users & Wallet', module: 'users' },
+          { id: 'resellers-manage', label: 'Add / Manage Partners', module: 'users' },
+          { id: 'resellers-api-users', label: 'API Users', module: 'users' },
           {
             id: 'users-kyc',
             label: 'KYC Requests',
+            module: 'users',
             badge: pendingKycCount,
             alwaysShowBadge: true,
           },
+          { id: 'users-roles', label: 'Roles', module: 'roles' },
         ],
       },
       {
         id: 'vendors-menu',
         label: 'Vendors',
         icon: 'vendors',
+        module: 'vendors',
         items: [
           { id: 'vendors', label: 'Vendor List - Add/Edit/Settings' },
           { id: 'vendors-txn', label: 'Vendor TXN - Add/Pull' },
@@ -478,50 +513,55 @@ export default function AdminDashboard() {
         icon: 'reports',
         badges: [pendingRechargeCount + processingCount, pendingComplaintCount],
         items: [
-          { id: 'purchase-search-number', label: 'Search Number' },
-          { id: 'purchase-recharge-report', label: 'Recharge Report' },
-          { id: 'purchase-new-recharge', label: 'New-Recharge Report' },
-          { id: 'purchase-user-txn', label: 'User Txn Report' },
-          { id: 'purchase-activity-log', label: 'Activity Log' },
+          { id: 'purchase-search-number', label: 'Search Number', module: 'recharges' },
+          { id: 'purchase-recharge-report', label: 'Recharge Report', module: 'recharges' },
+          { id: 'purchase-new-recharge', label: 'New-Recharge Report', module: 'recharges' },
+          { id: 'purchase-user-txn', label: 'User Txn Report', module: 'reports' },
+          { id: 'purchase-activity-log', label: 'Activity Log', module: 'reports' },
           {
             id: 'purchase-pending',
             label: 'Pending Recharge',
+            module: 'recharges',
             badge: pendingRechargeCount,
             alwaysShowBadge: true,
           },
           {
             id: 'purchase-processing',
             label: 'Processing Recharge',
+            module: 'recharges',
             badge: processingCount,
             alwaysShowBadge: true,
           },
           {
             id: 'purchase-complaints',
             label: 'Complaints',
+            module: 'complaints',
             badge: pendingComplaintCount,
             alwaysShowBadge: true,
           },
-          { id: 'purchase-commission', label: 'Package Commission' },
-          { id: 'purchase-dues', label: 'User Credit/Dues' },
-          { id: 'purchase-live-report', label: 'Live RechargeReport' },
+          { id: 'purchase-commission', label: 'Package Commission', module: 'settings' },
+          { id: 'purchase-dues', label: 'User Credit/Dues', module: 'wallet' },
+          { id: 'purchase-live-report', label: 'Live RechargeReport', module: 'recharges' },
           {
             id: 'purchase-queue-processing',
             label: 'Recharge Processing',
+            module: 'recharges',
             badge: queueProcessingCount,
             alwaysShowBadge: true,
           },
           { id: 'reports-analytics-div', divider: true },
-          { id: 'report-operator-pnl', label: 'Operator P&L Report' },
-          { id: 'report-retailer-sales', label: 'Partner Sales Report' },
-          { id: 'report-vendor-summary', label: 'Vendor Usage Summary' },
-          { id: 'report-master-daybook', label: 'Master DayBook & Ledger' },
-          { id: 'report-master-transactions', label: 'All Txns & Stuck Pending' },
+          { id: 'report-operator-pnl', label: 'Operator P&L Report', module: 'reports' },
+          { id: 'report-retailer-sales', label: 'Partner Sales Report', module: 'reports' },
+          { id: 'report-vendor-summary', label: 'Vendor Usage Summary', module: 'reports' },
+          { id: 'report-master-daybook', label: 'Master DayBook & Ledger', module: 'reports' },
+          { id: 'report-master-transactions', label: 'All Txns & Stuck Pending', module: 'recharges' },
         ],
       },
       {
         id: 'switch-menu',
         label: 'Switch',
         icon: 'switch',
+        module: 'settings',
         items: [
           { id: 'switch-operator-circle', label: 'Operator/Circle Switch' },
           { id: 'switch-common', label: 'Common Switch' },
@@ -538,11 +578,12 @@ export default function AdminDashboard() {
         id: 'setting',
         label: 'Setting',
         icon: 'setting',
+        module: 'settings',
         items: [
           { id: 'setting-profile', label: 'UserProfile' },
           { id: 'setting-sms-api', label: 'SMSAPI' },
           { id: 'setting-email-api', label: 'EMAILAPI' },
-          { id: 'setting-invoices', label: 'View Invoice' },
+          { id: 'setting-invoices', label: 'View Invoice', module: 'reports' },
           { id: 'setting-service-check', label: 'Service Check' },
           { id: 'setting-sms-list', label: 'Sms List' },
           { id: 'setting-div', divider: true },
@@ -553,6 +594,7 @@ export default function AdminDashboard() {
         id: 'daybook-menu',
         label: 'DayBook',
         icon: 'daybook',
+        module: 'reports',
         badges: [daybookPendingCount],
         items: [
           { id: 'daybook-operator', label: 'Operator DayBook' },
@@ -562,6 +604,7 @@ export default function AdminDashboard() {
           {
             id: 'daybook-wallet-request',
             label: 'Wallet Request',
+            module: 'wallet',
             badge: daybookPendingCount,
             alwaysShowBadge: true,
             badgeColor: 'purple',
@@ -575,6 +618,7 @@ export default function AdminDashboard() {
         id: 'bank-menu',
         label: 'Bank',
         icon: 'bank',
+        module: 'wallet',
         badge: pendingFundCount,
         items: [
           { id: 'account-banks', label: 'Company Bank Details' },
@@ -597,22 +641,24 @@ export default function AdminDashboard() {
           {
             id: 'account-funds',
             label: 'Pending Fund Requests',
+            module: 'wallet',
             badge: pendingFundCount,
             alwaysShowBadge: true,
           },
-          { id: 'purchase-dth', label: 'DTH Wrong To Right Dispute' },
-          { id: 'purchase-req-margin', label: 'Required Margin Setting' },
-          { id: 'stocks-live', label: 'Live Stock / Stock List' },
+          { id: 'purchase-dth', label: 'DTH Wrong To Right Dispute', module: 'complaints' },
+          { id: 'purchase-req-margin', label: 'Required Margin Setting', module: 'settings' },
+          { id: 'stocks-live', label: 'Live Stock / Stock List', module: 'vendors' },
         ],
       },
       {
         id: 'margin-menu',
         label: 'Margin',
         icon: 'margin',
+        module: 'reports',
         items: [
-          { id: 'margin-user', label: 'User Margin' },
-          { id: 'margin-company-balance', label: 'Company Balance' },
-          { id: 'margin-vendor', label: 'Vendor Margin' },
+          { id: 'margin-user', label: 'User Margin', module: 'settings' },
+          { id: 'margin-company-balance', label: 'Company Balance', module: 'wallet' },
+          { id: 'margin-vendor', label: 'Vendor Margin', module: 'vendors' },
           { id: 'margin-div-1', divider: true },
           { id: 'margin-profit-all', label: 'Profit- All' },
           { id: 'margin-profit-vendor', label: 'Profit- Vendor Wise' },
@@ -627,49 +673,79 @@ export default function AdminDashboard() {
         label: 'Docs',
         icon: 'docs',
         items: [
-          { id: 'admin-docs', label: 'API Documentation' },
-          { id: 'resellers-api-users', label: 'API Users & Keys' },
+          { id: 'admin-docs', label: 'API Documentation', module: 'dashboard' },
+          { id: 'resellers-api-users', label: 'API Users & Keys', module: 'users' },
         ],
       },
       {
         id: 'ai-audit',
         label: 'AI Audit & Alerts',
         icon: 'ai',
+        module: 'reports',
         badge: highRiskAuditCount,
         badgeColor: 'red',
       },
-    ],
-    [
-      pendingRechargeCount,
-      processingCount,
-      pendingComplaintCount,
-      queueProcessingCount,
-      pendingFundCount,
-      pendingKycCount,
-      daybookPendingCount,
-      highRiskAuditCount,
-      handleTabChange,
-    ]
-  );
+    ];
+
+    return groups
+      .map((group) => {
+        if (group.items) {
+          const allowedItems = group.items.filter((sub) => {
+            if (sub.divider) return true;
+            const mod = sub.module || group.module;
+            return !mod || canViewModule(mod);
+          });
+          if (allowedItems.every((i) => i.divider)) return null;
+          return { ...group, items: allowedItems };
+        }
+        return !group.module || canViewModule(group.module) ? group : null;
+      })
+      .filter(Boolean);
+  }, [
+    canViewModule,
+    pendingRechargeCount,
+    processingCount,
+    pendingComplaintCount,
+    queueProcessingCount,
+    pendingFundCount,
+    pendingKycCount,
+    daybookPendingCount,
+    highRiskAuditCount,
+    handleTabChange,
+  ]);
 
   async function handleCreateRetailer(e) {
     e.preventDefault();
     setCreatingRetailer(true);
     setBanner({ type: '', text: '' });
     try {
-      const { data } = await client.post('/auth/register', {
+      const parsedRoleId = Number(newRetailer.role_id);
+      const { data } = await client.post('/admin/users', {
         name: newRetailer.name.trim(),
         email: newRetailer.email.trim(),
+        phone: (newRetailer.phone || '').trim() || undefined,
         password: newRetailer.password,
+        role_id: Number.isInteger(parsedRoleId) && parsedRoleId > 0 ? parsedRoleId : undefined,
+        role_name: newRetailer.role_name || 'Retailer',
       });
       setBanner({
         type: 'success',
-        text: `Created partner "${data.user.name}" (${data.user.email}).`,
+        text: data?.message || `Created user "${data.user.name}" (${data.user.role_name || data.user.role}).`,
       });
-      setNewRetailer({ name: '', email: '', password: '' });
+      const defaultRole =
+        roles.find((r) => String(r.name).toLowerCase() === 'retailer') || roles[0];
+      setNewRetailer({
+        name: '',
+        email: '',
+        phone: '',
+        password: '',
+        role_id: defaultRole ? String(defaultRole.id) : '',
+        role_name: defaultRole?.name || 'Retailer',
+      });
+      setAddUserModalOpen(false);
       await loadAll(true);
     } catch (err) {
-      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to create partner') });
+      setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to create user') });
     } finally {
       setCreatingRetailer(false);
     }
@@ -952,8 +1028,24 @@ export default function AdminDashboard() {
 
       {activeTab === 'users' && (
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-sm font-bold text-slate-900">Partners & Wallet Management</h2>
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">Users, Roles &amp; Wallet Management</h2>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleTabChange('users-roles')}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Manage Roles
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddUserModalOpen(true)}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Add User +
+              </button>
+            </div>
           </div>
           {loading ? (
             <div className="py-10 text-center text-sm text-slate-500">Loading partners...</div>
@@ -996,7 +1088,7 @@ export default function AdminDashboard() {
                             </span>
                           )}
                           <span className="inline-flex items-center rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                            {u.role || 'RETAILER'}
+                            {u.role_name || u.role || 'Retailer'}
                           </span>
                           {isNegativeBalance && (
                             <span className="inline-flex items-center rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
@@ -1056,11 +1148,17 @@ export default function AdminDashboard() {
                         </button>
                         <button
                           type="button"
-                          disabled={String(u.role || '').toUpperCase() === 'ADMIN'}
+                          disabled={
+                            String(u.role_name || u.role || '').toLowerCase() === 'superadmin' ||
+                            (String(u.role_name || u.role || '').toLowerCase() === 'admin' &&
+                              String(u.role || '').toUpperCase() === 'ADMIN')
+                          }
                           onClick={() => openDeleteUserModal(u)}
                           title={
-                            String(u.role || '').toUpperCase() === 'ADMIN'
-                              ? 'Admin accounts cannot be deleted'
+                            String(u.role_name || u.role || '').toLowerCase() === 'superadmin' ||
+                            (String(u.role_name || u.role || '').toLowerCase() === 'admin' &&
+                              String(u.role || '').toUpperCase() === 'ADMIN')
+                              ? 'SuperAdmin / Admin accounts cannot be deleted'
                               : 'Soft-delete user (preserves recharge & ledger history)'
                           }
                           className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -1081,14 +1179,14 @@ export default function AdminDashboard() {
       {activeTab === 'resellers-manage' && (
         <div className="space-y-6">
           <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
-            <h2 className="text-sm font-bold text-slate-900 mb-3">Add New Partner Account</h2>
+            <h2 className="text-sm font-bold text-slate-900 mb-3">Add New User / Partner Account</h2>
             <form
               onSubmit={handleCreateRetailer}
-              className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+              className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
             >
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Partner Name *
+                  Name *
                 </label>
                 <input
                   type="text"
@@ -1111,6 +1209,47 @@ export default function AdminDashboard() {
                 />
               </div>
               <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Phone</label>
+                <input
+                  type="text"
+                  value={newRetailer.phone}
+                  onChange={(e) => setNewRetailer((r) => ({ ...r, phone: e.target.value }))}
+                  placeholder="9876543210"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Role *</label>
+                <select
+                  value={newRetailer.role_id || newRetailer.role_name}
+                  onChange={(e) => {
+                    const picked = roles.find((rl) => String(rl.id) === e.target.value);
+                    setNewRetailer((r) => ({
+                      ...r,
+                      role_id: picked ? String(picked.id) : '',
+                      role_name: picked ? picked.name : e.target.value,
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  {(roles.length > 0
+                    ? roles
+                    : [
+                        { id: 'Retailer', name: 'Retailer' },
+                        { id: 'ApiUser', name: 'ApiUser' },
+                        { id: 'Admin', name: 'Admin' },
+                        { id: 'Employee', name: 'Employee' },
+                        { id: 'TEST API', name: 'TEST API' },
+                        { id: 'SuperAdmin', name: 'SuperAdmin' },
+                      ]
+                  ).map((rl) => (
+                    <option key={rl.id} value={String(rl.id)}>
+                      {rl.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Password (min 6) *
                 </label>
@@ -1129,7 +1268,7 @@ export default function AdminDashboard() {
                 disabled={creatingRetailer}
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                {creatingRetailer ? 'Creating...' : '+ Add Partner'}
+                {creatingRetailer ? 'Creating...' : '+ Add User'}
               </button>
             </form>
           </div>
@@ -1217,6 +1356,13 @@ export default function AdminDashboard() {
             </div>
           </div>
         </div>
+      )}
+
+      {activeTab === 'users-roles' && (
+        <AdminRolesSection
+          onRolesChanged={() => loadAll(true)}
+          onBanner={setBanner}
+        />
       )}
 
       {activeTab === 'purchase-search-number' && (
@@ -1765,10 +1911,125 @@ export default function AdminDashboard() {
       <AdminUserEditModal
         userId={editUserModalId}
         vendors={vendors}
+        roles={roles}
         onClose={() => setEditUserModalId(null)}
         onSaved={() => loadAll(true)}
         onBanner={setBanner}
       />
+
+      {addUserModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-base font-bold text-slate-900">Add New User</h3>
+              <button
+                type="button"
+                onClick={() => setAddUserModalOpen(false)}
+                className="rounded px-2 py-0.5 text-sm font-bold text-slate-500 hover:bg-slate-100"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleCreateRetailer} className="mt-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={newRetailer.name}
+                    onChange={(e) => setNewRetailer((r) => ({ ...r, name: e.target.value }))}
+                    placeholder="Full Name / Shop"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={newRetailer.email}
+                    onChange={(e) => setNewRetailer((r) => ({ ...r, email: e.target.value }))}
+                    placeholder="user@example.com"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
+                  <input
+                    type="text"
+                    value={newRetailer.phone}
+                    onChange={(e) => setNewRetailer((r) => ({ ...r, phone: e.target.value }))}
+                    placeholder="9876543210"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Role *</label>
+                  <select
+                    value={newRetailer.role_id || newRetailer.role_name}
+                    onChange={(e) => {
+                      const picked = roles.find((rl) => String(rl.id) === e.target.value);
+                      setNewRetailer((r) => ({
+                        ...r,
+                        role_id: picked ? String(picked.id) : '',
+                        role_name: picked ? picked.name : e.target.value,
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {(roles.length > 0
+                      ? roles
+                      : [
+                          { id: 'Retailer', name: 'Retailer' },
+                          { id: 'ApiUser', name: 'ApiUser' },
+                          { id: 'Admin', name: 'Admin' },
+                          { id: 'Employee', name: 'Employee' },
+                          { id: 'TEST API', name: 'TEST API' },
+                          { id: 'SuperAdmin', name: 'SuperAdmin' },
+                        ]
+                    ).map((rl) => (
+                      <option key={rl.id} value={String(rl.id)}>
+                        {rl.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Password (min 6) *
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  required
+                  value={newRetailer.password}
+                  onChange={(e) => setNewRetailer((r) => ({ ...r, password: e.target.value }))}
+                  placeholder="StrongPass@123"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAddUserModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingRetailer}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {creatingRetailer ? 'Creating...' : 'Create User'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {deleteUserTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">

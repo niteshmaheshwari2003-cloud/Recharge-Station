@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
 const { emitStockUpdated, emitMarginUpdated } = require('../services/socketService');
 const switchAdvancedRoutes = require('./switchAdvancedRoutes');
 
@@ -8,7 +8,7 @@ const router = express.Router();
 
 const VALID_ROUTING_MODES = new Set(['MANUAL', 'AUTO_FAILOVER', 'BEST_MARGIN']);
 
-router.use(verifyToken, requireAdmin);
+router.use(verifyToken, requireAdmin, requireModulePermission('settings'));
 
 function parseBooleanFlag(value, current) {
   if (value === undefined) return !current;

@@ -1,7 +1,12 @@
 const express = require('express');
 const pool = require('../config/db');
 const { rechargeQueue } = require('../config/queue');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const bcrypt = require('bcryptjs');
+const {
+  verifyToken,
+  requireAdmin,
+  requirePermission,
+} = require('../middleware/auth');
 const {
   finalizeTransaction,
   autoResolvePendingComplaints,
@@ -17,6 +22,11 @@ const {
   normalizeUserRole,
   formatAdminUserRecord,
 } = require('../services/userConfigService');
+const {
+  ensureRolesSchema,
+  resolveRoleByIdOrName,
+  mapRoleNameToUserRoleBucket,
+} = require('../services/roleService');
 const { ensureUserApiCredential } = require('./developerApiRoutes');
 const crypto = require('crypto');
 
@@ -32,11 +42,56 @@ function isTestCallbackAllowed() {
 
 router.use(verifyToken, requireAdmin);
 
+// Enforce module-level RBAC permissions for Staff / Employee / Admin roles (SuperAdmin bypasses)
+router.use((req, res, next) => {
+  if (req.user?.is_super_admin) return next();
+  const p = String(req.path || '').toLowerCase();
+  const m = String(req.method || 'GET').toUpperCase();
+
+  let mod = null;
+  let action = 'view';
+
+  if (p.startsWith('/users/') && p.includes('/wallet')) {
+    mod = 'wallet';
+    action = 'edit';
+  } else if (p === '/wallet-ledger') {
+    mod = 'wallet';
+    action = m === 'GET' ? 'view' : 'edit';
+  } else if (p.startsWith('/users') || p.startsWith('/api-users')) {
+    mod = 'users';
+    if (m === 'DELETE') action = 'delete';
+    else if (p === '/users' && m === 'POST') action = 'add';
+    else if (m === 'GET') action = 'view';
+    else action = 'edit';
+  } else if (p.startsWith('/transactions') || p.startsWith('/recharges')) {
+    mod = 'recharges';
+    action = m === 'GET' ? 'view' : 'edit';
+  } else if (
+    p.startsWith('/reports/') ||
+    p === '/redebit-logs' ||
+    p === '/activity-logs' ||
+    p === '/ai-chat'
+  ) {
+    mod = 'reports';
+    action = 'view';
+  } else if (p === '/dashboard-summary') {
+    mod = 'dashboard';
+    action = 'view';
+  } else {
+    // /nav-counts, /wallet-summary, /sandbox-config, /queue-status
+    return next();
+  }
+
+  return requirePermission(mod, action)(req, res, next);
+});
+
 router.get('/users', async (req, res) => {
   try {
     await ensureUserConfigSchema();
+    await ensureRolesSchema();
     const [rows] = await pool.execute(
-      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.role_id,
+              r.name AS role_name, u.package_plan,
               u.is_active, u.is_locked, u.assigned_vendor_id,
               u.two_factor_enabled, u.email_otp_enabled,
               u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
@@ -46,6 +101,7 @@ router.get('/users', async (req, res) => {
               ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
               ac.last_used_at
        FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
        WHERE COALESCE(u.is_deleted, 0) = 0
        ORDER BY u.id DESC`
@@ -64,17 +120,88 @@ router.get('/users', async (req, res) => {
   }
 });
 
-router.get('/users/:id', async (req, res) => {
-  const targetUserId = Number(req.params.id);
-  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+router.post('/users', async (req, res) => {
+  const body = req.body || {};
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  const phone = typeof body.phone === 'string' ? body.phone.trim() || null : null;
+  const username = typeof body.username === 'string' ? body.username.trim() || null : null;
+  const packagePlan =
+    typeof body.package_plan === 'string' && body.package_plan.trim() !== ''
+      ? body.package_plan.trim()
+      : 'Standard';
+
+  if (!name || !email || password.length < 6) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Name, valid email, and password (min 6 characters) are required.',
+    });
   }
 
   try {
     await ensureUserConfigSchema();
-    await ensureUserApiCredential(targetUserId);
+    await ensureRolesSchema();
+
+    const [dupRows] = await pool.execute('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+    if (dupRows.length > 0) {
+      return res.status(409).json({
+        status: 'CONFLICT',
+        message: 'Email is already registered.',
+      });
+    }
+
+    const resolvedRole = await resolveRoleByIdOrName({
+      roleId: body.role_id,
+      roleName: body.role_name || body.role || 'Retailer',
+    });
+    if (!resolvedRole) {
+      return res.status(400).json({
+        status: 'ERROR',
+        message: 'Selected role does not exist.',
+      });
+    }
+
+    if (
+      String(resolvedRole.name).toLowerCase() === 'superadmin' &&
+      !req.user?.is_super_admin
+    ) {
+      return res.status(403).json({
+        status: 'FORBIDDEN',
+        message: 'Only SuperAdmin can assign the SuperAdmin role.',
+      });
+    }
+
+    const roleBucket = mapRoleNameToUserRoleBucket(resolvedRole.name);
+    const passwordHash = await bcrypt.hash(password, 10);
+    const apiKey = `rk_${crypto.randomBytes(24).toString('hex')}`;
+    const isActive = body.is_active === false || Number(body.is_active) === 0 ? 0 : 1;
+    const kycStatus = roleBucket === 'RETAILER' ? (body.kyc_status || 'pending') : 'approved';
+
+    const [insertResult] = await pool.execute(
+      `INSERT INTO users (name, email, phone, username, password_hash, role, role_id, package_plan, is_active, kyc_status, wallet_balance, api_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?)`,
+      [
+        name,
+        email,
+        phone,
+        username,
+        passwordHash,
+        roleBucket,
+        resolvedRole.id,
+        packagePlan,
+        isActive,
+        kycStatus,
+        apiKey,
+      ]
+    );
+
+    const newUserId = insertResult.insertId;
+    await ensureUserApiCredential(newUserId);
+
     const [rows] = await pool.execute(
-      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.role_id,
+              r.name AS role_name, u.package_plan,
               u.is_active, u.is_locked, u.assigned_vendor_id,
               u.two_factor_enabled, u.email_otp_enabled,
               u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
@@ -84,6 +211,50 @@ router.get('/users/:id', async (req, res) => {
               ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
               ac.last_used_at
        FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       LEFT JOIN api_credentials ac ON ac.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [newUserId]
+    );
+
+    return res.status(201).json({
+      status: 'OK',
+      message: `Created ${resolvedRole.name} user "${name}".`,
+      user: formatAdminUserRecord(rows[0]),
+    });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ status: 'CONFLICT', message: 'Email or API key already exists.' });
+    }
+    console.error('Admin create user error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/users/:id', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    await ensureRolesSchema();
+    await ensureUserApiCredential(targetUserId);
+    const [rows] = await pool.execute(
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.role_id,
+              r.name AS role_name, u.package_plan,
+              u.is_active, u.is_locked, u.assigned_vendor_id,
+              u.two_factor_enabled, u.email_otp_enabled,
+              u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
+              u.created_at, u.updated_at,
+              ac.api_key AS cred_api_key, ac.h_key, ac.h_pass,
+              ac.allowed_ips, ac.whitelisted_ips, ac.is_api_enabled,
+              ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
+              ac.last_used_at
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
        WHERE u.id = ?
        LIMIT 1`,
@@ -112,6 +283,7 @@ router.put('/users/:id', async (req, res) => {
 
   try {
     await ensureUserConfigSchema();
+    await ensureRolesSchema();
     const [existingRows] = await pool.execute('SELECT * FROM users WHERE id = ? LIMIT 1', [
       targetUserId,
     ]);
@@ -129,7 +301,31 @@ router.put('/users/:id', async (req, res) => {
       body.phone !== undefined ? (String(body.phone).trim() || null) : cur.phone;
     const username =
       body.username !== undefined ? (String(body.username).trim() || null) : cur.username;
-    const role = body.role !== undefined ? normalizeUserRole(body.role, cur.role) : cur.role;
+
+    let role = cur.role;
+    let roleId = cur.role_id || null;
+    if (body.role_id !== undefined || body.role !== undefined || body.role_name !== undefined) {
+      const resolvedRole = await resolveRoleByIdOrName({
+        roleId: body.role_id,
+        roleName: body.role_name !== undefined ? body.role_name : body.role,
+      });
+      if (resolvedRole) {
+        if (
+          String(resolvedRole.name).toLowerCase() === 'superadmin' &&
+          Number(cur.role_id) !== Number(resolvedRole.id) &&
+          !req.user?.is_super_admin
+        ) {
+          return res.status(403).json({
+            status: 'FORBIDDEN',
+            message: 'Only SuperAdmin can promote another user to SuperAdmin.',
+          });
+        }
+        roleId = resolvedRole.id;
+        role = mapRoleNameToUserRoleBucket(resolvedRole.name);
+      } else if (body.role !== undefined) {
+        role = normalizeUserRole(body.role, cur.role);
+      }
+    }
     const packagePlan =
       body.package_plan !== undefined
         ? String(body.package_plan).trim() || 'Standard'
@@ -208,7 +404,7 @@ router.put('/users/:id', async (req, res) => {
 
     await pool.execute(
       `UPDATE users
-       SET name = ?, email = ?, phone = ?, username = ?, role = ?, package_plan = ?,
+       SET name = ?, email = ?, phone = ?, username = ?, role = ?, role_id = ?, package_plan = ?,
            block_amount = ?, credit_limit = ?, is_active = ?, is_locked = ?,
            assigned_vendor_id = ?, api_key = ?
        WHERE id = ?`,
@@ -218,6 +414,7 @@ router.put('/users/:id', async (req, res) => {
         phone,
         username,
         role,
+        roleId,
         packagePlan,
         blockAmount,
         creditLimit,
@@ -249,7 +446,8 @@ router.put('/users/:id', async (req, res) => {
     );
 
     const [updatedRows] = await pool.execute(
-      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.package_plan,
+      `SELECT u.id, u.name, u.email, u.phone, u.username, u.role, u.role_id,
+              r.name AS role_name, u.package_plan,
               u.is_active, u.is_locked, u.assigned_vendor_id,
               u.two_factor_enabled, u.email_otp_enabled,
               u.wallet_balance, u.block_amount, u.credit_limit, u.api_key,
@@ -259,6 +457,7 @@ router.put('/users/:id', async (req, res) => {
               ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
               ac.last_used_at
        FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
        LEFT JOIN api_credentials ac ON ac.user_id = u.id
        WHERE u.id = ?
        LIMIT 1`,
@@ -339,9 +538,11 @@ router.delete('/users/:id', async (req, res) => {
   try {
     await ensureUserConfigSchema();
     const [userRows] = await pool.execute(
-      `SELECT id, name, email, role, wallet_balance, is_active, is_deleted
-       FROM users
-       WHERE id = ?
+      `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
+              u.wallet_balance, u.is_active, u.is_deleted
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?
        LIMIT 1`,
       [targetUserId]
     );
@@ -361,10 +562,14 @@ router.delete('/users/:id', async (req, res) => {
       });
     }
 
-    if (String(target.role || '').toUpperCase() === 'ADMIN') {
+    const targetRoleLower = String(target.role_name || target.role || '').trim().toLowerCase();
+    if (
+      targetRoleLower === 'superadmin' ||
+      (targetRoleLower === 'admin' && String(target.role || '').toUpperCase() === 'ADMIN')
+    ) {
       return res.status(403).json({
         status: 'FORBIDDEN',
-        message: 'Admin accounts cannot be deleted.',
+        message: 'SuperAdmin / Admin accounts cannot be deleted.',
       });
     }
 

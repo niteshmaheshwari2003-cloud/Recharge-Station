@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission } = require('../middleware/auth');
 const {
   runSqlAuditChecks,
   generateAuditBriefing,
@@ -8,7 +8,7 @@ const {
 } = require('../services/aiAuditService');
 
 const router = express.Router();
-router.use(verifyToken, requireAdmin);
+router.use(verifyToken, requireAdmin, requirePermission('reports', 'view'));
 
 router.get('/alerts', async (req, res) => {
   const range = String(req.query.range || 'today').trim().toLowerCase();

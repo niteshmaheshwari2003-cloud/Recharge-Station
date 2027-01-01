@@ -1,7 +1,7 @@
 const axios = require('axios');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
 const { seedVendorOperatorMargins } = require('../services/routingService');
 const {
   resolveVendorUrl,
@@ -14,7 +14,7 @@ const { emitStockUpdated } = require('../services/socketService');
 
 const router = express.Router();
 
-router.use(verifyToken, requireAdmin);
+router.use(verifyToken, requireAdmin, requireModulePermission('vendors'));
 
 const VENDOR_SELECT_COLUMNS = `
   id, vendor_code, name, vendor_type, login_id, api_password, api_token, min_amount,

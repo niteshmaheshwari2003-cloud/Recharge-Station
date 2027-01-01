@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requirePermission, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
 const { emitAdminNavCounts, emitToRoom } = require('../services/socketService');
 
@@ -231,7 +231,7 @@ router.get('/fund-requests', verifyToken, requireKycApproved, async (req, res) =
   }
 });
 
-router.put('/admin/fund-requests/:id', verifyToken, requireAdmin, async (req, res) => {
+router.put('/admin/fund-requests/:id', verifyToken, requireAdmin, requirePermission('wallet', 'edit'), async (req, res) => {
   const requestId = Number(req.params.id);
   const nextStatus =
     typeof req.body?.status === 'string' ? req.body.status.trim().toUpperCase() : '';

@@ -2,14 +2,14 @@ const express = require('express');
 const axios = require('axios');
 const pool = require('../config/db');
 const { connection, rechargeQueue } = require('../config/queue');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
 const { sendSms } = require('../services/smsService');
 const { sendTestEmail } = require('../services/emailService');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const router = express.Router();
-router.use(verifyToken, requireAdmin);
+router.use(verifyToken, requireAdmin, requireModulePermission('settings'));
 
 // 1. UserProfile (/admin/settings/profile)
 router.get('/profile', async (req, res) => {

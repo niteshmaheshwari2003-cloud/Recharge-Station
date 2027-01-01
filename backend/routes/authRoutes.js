@@ -10,15 +10,26 @@ const { sendOtpEmail } = require('../services/emailService');
 const { recordAuthActivity } = require('../utils/geoLookup');
 const { ensureKycSchema } = require('../services/kycService');
 const { ensureUserConfigSchema } = require('../services/userConfigService');
+const {
+  ensureRolesSchema,
+  getRolePermissionsMap,
+  resolveRoleByIdOrName,
+  mapRoleNameToUserRoleBucket,
+} = require('../services/roleService');
 
 const router = express.Router();
 
-function sanitizeUser(user) {
+function sanitizeUser(user, permMeta = null) {
+  const roleName = user.role_name || (user.role === 'ADMIN' ? 'SuperAdmin' : user.role || 'Retailer');
   return {
     id: user.id,
     name: user.name,
     email: user.email,
     role: user.role,
+    role_id: user.role_id ? Number(user.role_id) : null,
+    role_name: roleName,
+    is_super_admin: Boolean(permMeta?.isSuperAdmin),
+    permissions: permMeta?.permissions || null,
     is_active: Boolean(user.is_active),
     kyc_status: user.kyc_status || 'pending',
     kyc_rejection_reason: user.kyc_rejection_reason || null,
@@ -29,6 +40,12 @@ function sanitizeUser(user) {
     api_key: user.api_key,
     created_at: user.created_at,
   };
+}
+
+async function buildAuthenticatedUser(row) {
+  const resolvedRoleName = row.role_name || (row.role === 'ADMIN' ? 'SuperAdmin' : row.role);
+  const permMeta = await getRolePermissionsMap(row.role_id, resolvedRoleName);
+  return sanitizeUser(row, permMeta);
 }
 
 async function resolveTemp2faUser(tempToken) {
@@ -44,11 +61,13 @@ async function resolveTemp2faUser(tempToken) {
   }
 
   const [rows] = await pool.execute(
-    `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
-            two_factor_enabled, two_factor_secret, two_factor_backup_codes,
-            email_otp_enabled, wallet_balance, api_key, created_at
-     FROM users
-     WHERE id = ?
+    `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
+            u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+            u.two_factor_enabled, u.two_factor_secret, u.two_factor_backup_codes,
+            u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
+     FROM users u
+     LEFT JOIN roles r ON r.id = u.role_id
+     WHERE u.id = ?
      LIMIT 1`,
     [decoded.id]
   );
@@ -89,6 +108,7 @@ router.post('/register', async (req, res) => {
 
   try {
     await ensureKycSchema();
+    await ensureRolesSchema();
     const [existing] = await pool.execute(
       'SELECT id FROM users WHERE email = ? LIMIT 1',
       [email]
@@ -102,20 +122,25 @@ router.post('/register', async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, 10);
     const apiKey = `rk_${crypto.randomBytes(24).toString('hex')}`;
+    const retailerRole = await resolveRoleByIdOrName({ roleName: 'Retailer' });
+    const roleBucket = mapRoleNameToUserRoleBucket(retailerRole?.name || 'Retailer');
 
     const [insertResult] = await pool.execute(
-      `INSERT INTO users (name, email, password_hash, role, is_active, wallet_balance, api_key)
-       VALUES (?, ?, ?, 'RETAILER', 1, 0.00, ?)`,
-      [name, email, passwordHash, apiKey]
+      `INSERT INTO users (name, email, password_hash, role, role_id, is_active, wallet_balance, api_key)
+       VALUES (?, ?, ?, ?, ?, 1, 0.00, ?)`,
+      [name, email, passwordHash, roleBucket, retailerRole?.id || null, apiKey]
     );
 
     const [rows] = await pool.execute(
-      `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
-              two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
-       FROM users WHERE id = ?`,
+      `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
+              u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?`,
       [insertResult.insertId]
     );
-    const user = sanitizeUser(rows[0]);
+    const user = await buildAuthenticatedUser(rows[0]);
     const token = signToken(user);
 
     return res.status(201).json({
@@ -152,11 +177,14 @@ router.post('/login', async (req, res) => {
   try {
     await ensureKycSchema();
     await ensureUserConfigSchema();
+    await ensureRolesSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, password_hash, role, is_active, is_deleted, kyc_status, kyc_rejection_reason,
-              token_version, two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
-       FROM users
-       WHERE email = ?
+      `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.role_id, r.name AS role_name,
+              u.is_active, u.is_deleted, u.kyc_status, u.kyc_rejection_reason,
+              u.token_version, u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.email = ?
        LIMIT 1`,
       [email]
     );
@@ -206,7 +234,7 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    const user = sanitizeUser(row);
+    const user = await buildAuthenticatedUser(row);
     const token = signToken(user);
     const actor = user.email || user.name || `User #${user.id}`;
     await recordAuthActivity(req, {
@@ -376,7 +404,7 @@ router.post('/login/verify-2fa', async (req, res) => {
       }
     }
 
-    const user = sanitizeUser(row);
+    const user = await buildAuthenticatedUser(row);
     const token = signToken(user);
     const actor = user.email || user.name || `User #${user.id}`;
     await recordAuthActivity(req, {
@@ -616,10 +644,14 @@ router.get('/security-logs', verifyToken, async (req, res) => {
 router.get('/me', verifyToken, async (req, res) => {
   try {
     await ensureKycSchema();
+    await ensureRolesSchema();
     const [rows] = await pool.execute(
-      `SELECT id, name, email, role, is_active, kyc_status, kyc_rejection_reason, token_version,
-              two_factor_enabled, email_otp_enabled, wallet_balance, api_key, created_at
-       FROM users WHERE id = ? LIMIT 1`,
+      `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
+              u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ? LIMIT 1`,
       [req.user.id]
     );
     if (rows.length === 0) {
@@ -629,7 +661,7 @@ router.get('/me', verifyToken, async (req, res) => {
       });
     }
 
-    const sanitized = sanitizeUser(rows[0]);
+    const sanitized = await buildAuthenticatedUser(rows[0]);
     const creditDues =
       sanitized.wallet_balance < 0
         ? Math.round(Math.abs(sanitized.wallet_balance) * 100) / 100

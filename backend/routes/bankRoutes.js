@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const pool = require('../config/db');
-const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
+const { verifyToken, requireAdmin, requireModulePermission, requireKycApproved } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -125,7 +125,7 @@ function parseBankPayload(body, existing = null) {
   };
 }
 
-router.get('/admin/banks', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/banks', verifyToken, requireAdmin, requireModulePermission('wallet'), async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT * FROM company_banks ORDER BY is_active DESC, id DESC`
@@ -140,7 +140,7 @@ router.get('/admin/banks', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/admin/banks', verifyToken, requireAdmin, async (req, res) => {
+router.post('/admin/banks', verifyToken, requireAdmin, requireModulePermission('wallet'), async (req, res) => {
   let payload;
   try {
     payload = parseBankPayload(req.body);
@@ -200,7 +200,7 @@ router.post('/admin/banks', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.put('/admin/banks/:id', verifyToken, requireAdmin, async (req, res) => {
+router.put('/admin/banks/:id', verifyToken, requireAdmin, requireModulePermission('wallet'), async (req, res) => {
   const bankId = Number(req.params.id);
   if (!Number.isInteger(bankId) || bankId <= 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Valid bank ID is required' });
@@ -284,7 +284,7 @@ router.put('/admin/banks/:id', verifyToken, requireAdmin, async (req, res) => {
   }
 });
 
-router.delete('/admin/banks/:id', verifyToken, requireAdmin, async (req, res) => {
+router.delete('/admin/banks/:id', verifyToken, requireAdmin, requireModulePermission('wallet'), async (req, res) => {
   const bankId = Number(req.params.id);
   if (!Number.isInteger(bankId) || bankId <= 0) {
     return res.status(400).json({ status: 'ERROR', message: 'Valid bank ID is required' });
@@ -305,7 +305,7 @@ router.delete('/admin/banks/:id', verifyToken, requireAdmin, async (req, res) =>
   }
 });
 
-router.get('/admin/bank-ledger', verifyToken, requireAdmin, async (req, res) => {
+router.get('/admin/bank-ledger', verifyToken, requireAdmin, requireModulePermission('wallet'), async (req, res) => {
   const sourceFilter =
     typeof req.query.source === 'string' && req.query.source.trim() !== ''
       ? req.query.source.trim().toUpperCase()
