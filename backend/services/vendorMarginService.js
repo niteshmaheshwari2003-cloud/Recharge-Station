@@ -699,6 +699,130 @@ const STANDARD_OPERATORS = [
 ];
 
 /**
+ * SINGLE SOURCE OF TRUTH for a user's live operator margin, available stock, and admin status.
+ * Platform spread (`role_spread = 1.0%`) is subtracted ONCE here — never anywhere else on top.
+ */
+async function getUserLiveOperatorStats({
+  userId = null,
+  operatorId,
+  amount = 0,
+  executor = pool,
+}) {
+  await ensureVendorMarginProtectionSchema();
+  await ensureOperatorStocksSetup();
+
+  const op = normalizeOperator(operatorId);
+  if (!op) {
+    return {
+      operator_id: '',
+      operator_name: '',
+      role_spread: PLATFORM_SPREAD_PERCENT,
+      highest_vendor_margin: 0,
+      available_margin: 0,
+      available_stock: 0,
+      admin_status: 'Down',
+      is_enabled: false,
+      min_amount: 10,
+      max_amount: 5000,
+      best_vendor: null,
+      insufficient_vendor_balance: false,
+    };
+  }
+
+  const [vendorRes, [liveCircleMaxRows], [switchRows], [stockAggRows]] = await Promise.all([
+    getHighestMarginHealthyVendors({
+      operator: op,
+      circle: 'ALL',
+      amount: Number(amount || 0),
+      executor,
+    }),
+    executor
+      .execute(
+        `SELECT COALESCE(MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)), 0) AS max_vendor_margin
+         FROM vendors v
+         LEFT JOIN vendor_operator_margins vom
+           ON vom.vendor_id = v.id AND UPPER(TRIM(vom.operator_code)) = ?
+         LEFT JOIN vendor_live_margins vlm
+           ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = ?
+         WHERE v.is_active = 1
+           AND COALESCE(v.is_deleted, 0) = 0
+           AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
+           AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())`,
+        [op, op]
+      )
+      .catch(() => [[{ max_vendor_margin: 0 }]]),
+    executor
+      .execute(
+        'SELECT is_enabled FROM operator_switches WHERE UPPER(TRIM(operator_code)) = ? LIMIT 1',
+        [op]
+      )
+      .catch(() => [[]]),
+    executor
+      .execute(
+        `SELECT COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS total_stock,
+                COALESCE(MAX(margin_percent), 0) AS max_stock_margin,
+                MIN(min_amount) AS min_amount,
+                MAX(max_amount) AS max_amount
+         FROM operator_stocks
+         WHERE UPPER(TRIM(operator)) = ? AND status = 'ACTIVE'`,
+        [op]
+      )
+      .catch(() => [[]]),
+  ]);
+
+  const candidates = vendorRes.candidates || [];
+  const bestVendor = candidates[0] || null;
+  const maxFundedVendorMargin = candidates.reduce(
+    (max, v) => Math.max(max, parseFloatMargin(v.vendor_margin)),
+    0
+  );
+  const maxAnyVendorMargin = parseFloatMargin(liveCircleMaxRows[0]?.max_vendor_margin || 0);
+  const effectiveVendorMargin =
+    maxFundedVendorMargin > 0 ? maxFundedVendorMargin : maxAnyVendorMargin;
+
+  const stockAgg = stockAggRows[0] || {};
+  const totalOpStock = Number(Number(stockAgg.total_stock || 0).toFixed(2));
+  const maxStockMargin = parseFloatMargin(stockAgg.max_stock_margin || 0);
+  const totalVendorBalance = Number(
+    candidates.reduce((sum, v) => sum + Math.max(0, Number(v.usable_balance || 0)), 0).toFixed(2)
+  );
+
+  const highestActiveVendorMargin =
+    effectiveVendorMargin > 0
+      ? Number(effectiveVendorMargin.toFixed(4))
+      : Number(maxStockMargin.toFixed(4));
+
+  const roleSpread = PLATFORM_SPREAD_PERCENT;
+  const availableMargin = Math.max(
+    0,
+    Number((highestActiveVendorMargin - roleSpread).toFixed(4))
+  );
+  const availableStock = totalOpStock > 0 ? totalOpStock : totalVendorBalance;
+  const isEnabled = switchRows.length > 0 ? Boolean(switchRows[0].is_enabled) : true;
+
+  return {
+    operator_id: op,
+    operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
+    role_spread: roleSpread,
+    highest_vendor_margin: highestActiveVendorMargin,
+    available_margin: availableMargin,
+    available_stock: availableStock,
+    admin_status: isEnabled ? 'Active' : 'Down',
+    is_enabled: isEnabled,
+    min_amount:
+      stockAgg.min_amount !== null && stockAgg.min_amount !== undefined
+        ? Number(stockAgg.min_amount)
+        : 10,
+    max_amount:
+      stockAgg.max_amount !== null && stockAgg.max_amount !== undefined
+        ? Number(stockAgg.max_amount)
+        : 5000,
+    best_vendor: bestVendor,
+    insufficient_vendor_balance: Boolean(vendorRes.insufficientBalance),
+  };
+}
+
+/**
  * Fetch user's required margin settings + live user_margin (NEVER exposes raw vendor_margin).
  */
 async function getUserRequiredMarginProfile(userId) {
@@ -706,7 +830,7 @@ async function getUserRequiredMarginProfile(userId) {
   await ensureOperatorStocksSetup();
 
   const uid = Number(userId);
-  const [[userRows], [opReqRows], [stockRows], [liveMarginRows]] = await Promise.all([
+  const [[userRows], [opReqRows], [stockOpRows]] = await Promise.all([
     pool.execute('SELECT required_margin FROM users WHERE id = ? LIMIT 1', [uid]),
     pool.execute(
       `SELECT operator_code, required_margin, updated_at
@@ -715,24 +839,7 @@ async function getUserRequiredMarginProfile(userId) {
       [uid]
     ),
     pool.execute(
-      `SELECT UPPER(TRIM(operator)) AS operator_code,
-              MAX(margin_percent) AS max_raw_margin
-       FROM operator_stocks
-       WHERE status = 'ACTIVE'
-       GROUP BY UPPER(TRIM(operator))`
-    ),
-    pool.execute(
-      `SELECT UPPER(TRIM(vom.operator_code)) AS operator_code,
-              MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)) AS max_raw_margin
-       FROM vendors v
-       JOIN vendor_operator_margins vom ON vom.vendor_id = v.id
-       LEFT JOIN vendor_live_margins vlm
-         ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = UPPER(TRIM(vom.operator_code))
-       WHERE v.is_active = 1
-         AND COALESCE(v.is_deleted, 0) = 0
-         AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
-         AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
-       GROUP BY UPPER(TRIM(vom.operator_code))`
+      "SELECT DISTINCT UPPER(TRIM(operator)) AS operator_code FROM operator_stocks WHERE status = 'ACTIVE'"
     ),
   ]);
 
@@ -742,27 +849,22 @@ async function getUserRequiredMarginProfile(userId) {
   const savedByOp = new Map(
     opReqRows.map((r) => [normalizeOperator(r.operator_code), r])
   );
-  const liveRawByOp = new Map();
-  for (const r of stockRows) {
-    const op = normalizeOperator(r.operator_code);
-    liveRawByOp.set(op, parseFloatMargin(r.max_raw_margin));
-  }
-  for (const r of liveMarginRows) {
-    const op = normalizeOperator(r.operator_code);
-    const val = parseFloatMargin(r.max_raw_margin);
-    if (!liveRawByOp.has(op) || val > liveRawByOp.get(op)) {
-      liveRawByOp.set(op, val);
-    }
-  }
 
   const allOps = Array.from(
-    new Set([...STANDARD_OPERATORS, ...savedByOp.keys(), ...liveRawByOp.keys()])
+    new Set([
+      ...STANDARD_OPERATORS,
+      ...savedByOp.keys(),
+      ...stockOpRows.map((r) => normalizeOperator(r.operator_code)),
+    ])
   );
 
-  const operators = allOps.map((op) => {
+  const statsList = await Promise.all(
+    allOps.map((op) => getUserLiveOperatorStats({ userId: uid, operatorId: op }))
+  );
+
+  const operators = allOps.map((op, idx) => {
     const saved = savedByOp.get(op);
-    const rawBest = liveRawByOp.get(op) || 0;
-    const userMargin = calculateUserMargin(rawBest);
+    const liveStats = statsList[idx];
     return {
       operator_code: op,
       required_margin: saved
@@ -771,7 +873,9 @@ async function getUserRequiredMarginProfile(userId) {
       effective_required_margin: saved
         ? Number(parseFloatMargin(saved.required_margin).toFixed(4))
         : defaultRequiredMargin,
-      live_user_margin: userMargin,
+      live_user_margin: liveStats.available_margin,
+      available_stock: liveStats.available_stock,
+      admin_status: liveStats.admin_status,
       updated_at: saved?.updated_at || null,
     };
   });
@@ -922,14 +1026,14 @@ async function evaluateUserRequiredMarginRule({
 
 /**
  * List operator-wise rules in `user_required_margins` joined with live operator status, stock,
- * and available user margin (after spread; never exposes raw vendor_margin).
+ * and available user margin via shared getUserLiveOperatorStats (never exposes raw vendor_margin).
  */
 async function listUserRequiredMargins(userId) {
   await ensureVendorMarginProtectionSchema();
   await ensureOperatorStocksSetup();
 
   const uid = Number(userId);
-  const [[ruleRows], [switchRows], [stockRows], [liveMarginRows]] = await Promise.all([
+  const [[ruleRows], [switchRows], [stockOpRows]] = await Promise.all([
     pool.execute(
       `SELECT id, user_id, operator_id, margin_percent, is_active, fix_margin, updated_at
        FROM user_required_margins
@@ -937,78 +1041,42 @@ async function listUserRequiredMargins(userId) {
        ORDER BY updated_at DESC, id DESC`,
       [uid]
     ),
-    pool.execute('SELECT operator_code, is_enabled FROM operator_switches'),
+    pool.execute('SELECT operator_code FROM operator_switches'),
     pool.execute(
-      `SELECT UPPER(TRIM(operator)) AS operator_code,
-              COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS total_stock,
-              MAX(margin_percent) AS max_raw_margin
-       FROM operator_stocks
-       WHERE status = 'ACTIVE'
-       GROUP BY UPPER(TRIM(operator))`
-    ),
-    pool.execute(
-      `SELECT UPPER(TRIM(vom.operator_code)) AS operator_code,
-              MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)) AS max_raw_margin
-       FROM vendors v
-       JOIN vendor_operator_margins vom ON vom.vendor_id = v.id
-       LEFT JOIN vendor_live_margins vlm
-         ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = UPPER(TRIM(vom.operator_code))
-       WHERE v.is_active = 1
-         AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
-         AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
-       GROUP BY UPPER(TRIM(vom.operator_code))`
+      "SELECT DISTINCT UPPER(TRIM(operator)) AS operator_code FROM operator_stocks WHERE status = 'ACTIVE'"
     ),
   ]);
-
-  const switchByOp = new Map(
-    switchRows.map((r) => [normalizeOperator(r.operator_code), Boolean(r.is_enabled)])
-  );
-  const stockByOp = new Map(
-    stockRows.map((r) => [
-      normalizeOperator(r.operator_code),
-      {
-        totalStock: Number(Number(r.total_stock || 0).toFixed(2)),
-        rawMargin: parseFloatMargin(r.max_raw_margin),
-      },
-    ])
-  );
-  const liveRawByOp = new Map();
-  for (const r of liveMarginRows) {
-    liveRawByOp.set(normalizeOperator(r.operator_code), parseFloatMargin(r.max_raw_margin));
-  }
-
-  function buildLiveMeta(opCode) {
-    const op = normalizeOperator(opCode);
-    const isEnabled = switchByOp.has(op) ? switchByOp.get(op) : true;
-    const stockInfo = stockByOp.get(op);
-    const availableStock = stockInfo ? stockInfo.totalStock : 0;
-    const rawBest = Math.max(liveRawByOp.get(op) || 0, stockInfo?.rawMargin || 0);
-    return {
-      operator_id: op,
-      operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
-      admin_status: isEnabled ? 'Active' : 'Down',
-      available_stock: availableStock,
-      available_margin: calculateUserMargin(rawBest),
-    };
-  }
 
   const ruleOpSet = new Set(ruleRows.map((r) => normalizeOperator(r.operator_id)));
   const allOps = Array.from(
     new Set([
       ...STANDARD_OPERATORS,
-      ...Array.from(switchByOp.keys()),
-      ...Array.from(stockByOp.keys()),
+      ...switchRows.map((r) => normalizeOperator(r.operator_code)),
+      ...stockOpRows.map((r) => normalizeOperator(r.operator_code)),
       ...Array.from(ruleOpSet),
     ])
-  );
+  ).filter(Boolean);
 
-  const operators = allOps.map((op) => ({
-    ...buildLiveMeta(op),
-    has_rule: ruleOpSet.has(op),
-  }));
+  const statsList = await Promise.all(
+    allOps.map((op) => getUserLiveOperatorStats({ userId: uid, operatorId: op }))
+  );
+  const statsByOp = new Map(statsList.map((st) => [st.operator_id, st]));
+
+  const operators = allOps.map((op) => {
+    const live = statsByOp.get(op);
+    return {
+      operator_id: live.operator_id,
+      operator_name: live.operator_name,
+      admin_status: live.admin_status,
+      available_stock: live.available_stock,
+      available_margin: live.available_margin,
+      has_rule: ruleOpSet.has(op),
+    };
+  });
 
   const rules = ruleRows.map((r) => {
-    const live = buildLiveMeta(r.operator_id);
+    const op = normalizeOperator(r.operator_id);
+    const live = statsByOp.get(op);
     return {
       id: Number(r.id),
       user_id: Number(r.user_id),
@@ -1147,6 +1215,7 @@ module.exports = {
   updateVendorLiveMargin,
   syncVendorMarginsFromApi,
   getHighestMarginHealthyVendors,
+  getUserLiveOperatorStats,
   getEffectiveUserRequiredMargin,
   evaluateUserRequiredMarginRule,
   getUserRequiredMarginProfile,

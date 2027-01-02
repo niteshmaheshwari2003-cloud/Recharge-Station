@@ -160,18 +160,21 @@ export default function PartnerNewRechargeSection({
 
     const handleLiveMargin = () => {
       loadWalletAndMargins();
+      loadMatchedStock(operator, serviceType === 'DTH' ? 'ALL' : circle);
     };
 
     sock.on('wallet:updated', handleWalletOrRecharge);
     sock.on('recharge:updated', handleWalletOrRecharge);
     sock.on('margin:updated', handleLiveMargin);
+    sock.on('stock:updated', handleLiveMargin);
 
     return () => {
       sock.off('wallet:updated', handleWalletOrRecharge);
       sock.off('recharge:updated', handleWalletOrRecharge);
       sock.off('margin:updated', handleLiveMargin);
+      sock.off('stock:updated', handleLiveMargin);
     };
-  }, [loadWalletAndMargins]);
+  }, [loadWalletAndMargins, loadMatchedStock, operator, circle, serviceType]);
 
   function handleServiceTypeChange(nextType) {
     setServiceType(nextType);
@@ -195,6 +198,10 @@ export default function PartnerNewRechargeSection({
   }, [amount]);
 
   const marginPercent = useMemo(() => {
+    if (matchedStock && matchedStock.available_margin !== undefined && matchedStock.available_margin !== null) {
+      const am = Number.parseFloat(matchedStock.available_margin);
+      return Number.isFinite(am) && am > 0 ? am : 0;
+    }
     if (matchedStock && matchedStock.user_margin !== undefined && matchedStock.user_margin !== null) {
       const um = Number.parseFloat(matchedStock.user_margin);
       return Number.isFinite(um) && um > 0 ? um : 0;
@@ -510,7 +517,7 @@ export default function PartnerNewRechargeSection({
                   <span className="text-slate-600">
                     Available Stock ({matchedStock.operator}):{' '}
                     <strong className="text-emerald-700">
-                      {formatINR(matchedStock.highest_slot_stock ?? matchedStock.available_stock)}
+                      {formatINR(matchedStock.available_stock ?? matchedStock.total_matching_stock)}
                     </strong>
                   </span>
                   <span className="text-slate-600">

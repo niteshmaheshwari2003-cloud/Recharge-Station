@@ -6,12 +6,13 @@ const { acquireDuplicateGuard, releaseDuplicateGuard } = require('./dupGuard');
 const {
   PLATFORM_SPREAD_PERCENT,
   StockValidationError,
-  parseFloatMargin,
-  calculateRechargeFinancials,
   reserveAndDeductStockInTx,
 } = require('./stockService');
 const { buildRoutingPlan } = require('./routingService');
-const { evaluateUserRequiredMarginRule } = require('./vendorMarginService');
+const {
+  getUserLiveOperatorStats,
+  evaluateUserRequiredMarginRule,
+} = require('./vendorMarginService');
 const { emitRechargeUpdated } = require('./socketService');
 const { ensureDispatchColumns } = require('./dispatchService');
 
@@ -204,14 +205,22 @@ async function executeRechargeRequest({
       throw stockErr;
     }
 
-    // Pre-hit highest-margin healthy vendor check (do NOT auto-pause/block <= 1% vendor margins)
-    const preHitPlan = await buildRoutingPlan({
-      user_id: userId,
-      operator: operatorCode,
-      circle: cleanCircle || 'ALL',
-      amount: cleanAmount,
-      executor: conn,
-    });
+    // Single unified source of truth for user's live operator margin & highest-margin vendor
+    const [preHitPlan, liveOpStats] = await Promise.all([
+      buildRoutingPlan({
+        user_id: userId,
+        operator: operatorCode,
+        circle: cleanCircle || 'ALL',
+        amount: cleanAmount,
+        executor: conn,
+      }),
+      getUserLiveOperatorStats({
+        userId,
+        operatorId: operatorCode,
+        amount: cleanAmount,
+        executor: conn,
+      }),
+    ]);
 
     if (preHitPlan.insufficientVendorBalance) {
       await conn.rollback();
@@ -224,26 +233,10 @@ async function executeRechargeRequest({
       );
     }
 
-    const selectedVendor = preHitPlan.candidates?.[0] || null;
-    let rawVendorMargin = parseFloatMargin(
-      stockReservation.vendor_margin ?? stockReservation.margin_percent
-    );
-    if (selectedVendor) {
-      const selectedVendorMargin = parseFloatMargin(
-        selectedVendor.vendor_margin ?? selectedVendor.vendor_margin_percent
-      );
-      if (selectedVendorMargin > 0 || rawVendorMargin <= 0) {
-        rawVendorMargin = selectedVendorMargin;
-      } else if (selectedVendor.vendor_margin !== undefined && selectedVendor.vendor_margin !== null) {
-        // Respect explicit low vendor margin (e.g. 0.50% -> user_margin = 0%)
-        rawVendorMargin = selectedVendorMargin;
-      }
-    }
-
-    const financials = calculateRechargeFinancials(cleanAmount, rawVendorMargin);
-    const availableUserMargin = financials.user_margin;
-    const vendorMargin = financials.vendor_margin;
-    const vendorComm = financials.vendor_comm;
+    const selectedVendor = preHitPlan.candidates?.[0] || liveOpStats.best_vendor || null;
+    const vendorMargin = liveOpStats.highest_vendor_margin;
+    const availableUserMargin = liveOpStats.available_margin;
+    const vendorComm = Number(((cleanAmount * vendorMargin) / 100).toFixed(4));
 
     // Enforce user_required_margins (is_active / fix_margin) and optional API min_margin before deducting wallet
     let ruleOutcome;

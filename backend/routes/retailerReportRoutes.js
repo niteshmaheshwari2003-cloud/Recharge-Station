@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireKycApproved } = require('../middleware/auth');
 const {
+  getUserLiveOperatorStats,
   getUserRequiredMarginProfile,
   updateUserRequiredMarginProfile,
   listUserRequiredMargins,
@@ -1704,5 +1705,26 @@ router.put('/required-margins/:id', handleUpdateRequiredMarginById);
 router.delete('/required-margins/:id', handleDeleteRequiredMarginById);
 router.get('/margin-settings', handleGetMarginSettings);
 router.put('/margin-settings', handlePutMarginSettings);
+router.get('/live-operator-stats', async (req, res) => {
+  const op = req.query.operator_id ?? req.query.operator ?? '';
+  try {
+    const stats = await getUserLiveOperatorStats({ userId: req.user.id, operatorId: op });
+    return res.status(200).json({
+      status: 'OK',
+      stats: {
+        operator_id: stats.operator_id,
+        operator_name: stats.operator_name,
+        available_margin: stats.available_margin,
+        available_stock: stats.available_stock,
+        admin_status: stats.admin_status,
+        min_amount: stats.min_amount,
+        max_amount: stats.max_amount,
+      },
+    });
+  } catch (err) {
+    console.error('Get live operator stats error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
 
 module.exports = router;

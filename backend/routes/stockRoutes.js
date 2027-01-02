@@ -9,6 +9,7 @@ const {
   findMatchingActiveStock,
   normalizeOperator,
 } = require('../services/stockService');
+const { getUserLiveOperatorStats } = require('../services/vendorMarginService');
 
 const router = express.Router();
 
@@ -108,7 +109,26 @@ router.get('/retailer/stocks/match', verifyToken, requireKycApproved, async (req
     if (!operator || String(operator).trim() === '') {
       return res.status(200).json({ status: 'OK', match: null });
     }
-    const match = await findMatchingActiveStock({ operator, circle });
+    const [slotMatch, liveStats] = await Promise.all([
+      findMatchingActiveStock({ operator, circle }),
+      getUserLiveOperatorStats({ userId: req.user.id, operatorId: operator }),
+    ]);
+    const match = {
+      ...(slotMatch || {}),
+      operator: liveStats.operator_id,
+      operator_name: liveStats.operator_name,
+      available_margin: liveStats.available_margin,
+      user_margin: liveStats.available_margin,
+      margin_percent: liveStats.available_margin,
+      available_stock: liveStats.available_stock,
+      total_matching_stock: liveStats.available_stock,
+      highest_slot_stock: liveStats.available_stock,
+      admin_status: liveStats.admin_status,
+      combined_min_amount: slotMatch?.combined_min_amount ?? liveStats.min_amount,
+      combined_max_amount: slotMatch?.combined_max_amount ?? liveStats.max_amount,
+      min_amount: slotMatch?.min_amount ?? liveStats.min_amount,
+      max_amount: slotMatch?.max_amount ?? liveStats.max_amount,
+    };
     return res.status(200).json({ status: 'OK', match });
   } catch (err) {
     console.error('Retailer stock match error:', err);
