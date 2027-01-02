@@ -3,16 +3,47 @@ const pool = require('../config/db');
 const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware/auth');
 const {
   MONTH_PATTERN,
+  ensureInvoiceSchema,
   formatInvoiceRow,
+  listUserInvoices,
+  resolveInvoiceForViewer,
+  buildInvoicePreviewPayload,
   generateMonthlyInvoice,
   streamInvoicePdf,
 } = require('../services/invoiceService');
 
 const router = express.Router();
 
+async function handleUserInvoicesList(req, res) {
+  try {
+    const result = await listUserInvoices(req.user.id, req.query);
+    return res.status(200).json({
+      status: 'OK',
+      gst_mode: result.gst_mode,
+      invoices: Array.isArray(result.invoices) ? result.invoices : [],
+    });
+  } catch (err) {
+    console.error('List user invoices error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+}
+
+router.get('/user/invoices', verifyToken, requireKycApproved, handleUserInvoicesList);
+router.get('/retailer/invoices', verifyToken, requireKycApproved, handleUserInvoicesList);
+router.get('/partner/invoices', verifyToken, requireKycApproved, handleUserInvoicesList);
+
 router.get('/invoices', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const isAdmin = req.user.role === 'ADMIN';
+    if (!isAdmin) {
+      return handleUserInvoicesList(req, res);
+    }
+
+    await ensureInvoiceSchema();
+
     const requestedUserId =
       req.query.user_id !== undefined && String(req.query.user_id).trim() !== ''
         ? Number(req.query.user_id)
@@ -26,17 +57,17 @@ router.get('/invoices', verifyToken, requireKycApproved, async (req, res) => {
     }
 
     let sql = `
-      SELECT gi.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, u.company_name AS user_company
+      SELECT gi.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
+             u.company_name AS user_company, u.firm_name AS user_firm_name,
+             u.gst_mode AS user_gst_mode, u.state_id AS user_state,
+             u.gst_number AS user_gst_number
       FROM gst_invoices gi
       JOIN users u ON u.id = gi.user_id
     `;
     const conditions = [];
     const params = [];
 
-    if (!isAdmin) {
-      conditions.push('gi.user_id = ?');
-      params.push(req.user.id);
-    } else if (requestedUserId !== null) {
+    if (requestedUserId !== null) {
       conditions.push('gi.user_id = ?');
       params.push(requestedUserId);
     }
@@ -111,104 +142,59 @@ router.post('/admin/invoices/generate', verifyToken, requireAdmin, async (req, r
   }
 });
 
-router.get('/invoices/:id/preview', verifyToken, requireKycApproved, async (req, res) => {
-  const invoiceId = Number(req.params.id);
-  if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
-    return res.status(400).json({ status: 'ERROR', message: 'Valid invoice ID is required' });
-  }
-
+async function handleInvoicePreview(req, res) {
   try {
-    const [rows] = await pool.execute(
-      `SELECT gi.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone, u.company_name AS user_company
-       FROM gst_invoices gi
-       JOIN users u ON u.id = gi.user_id
-       WHERE gi.id = ? LIMIT 1`,
-      [invoiceId]
-    );
-    if (rows.length === 0) {
-      return res.status(404).json({ status: 'NOT_FOUND', message: 'Invoice not found' });
-    }
+    const targetUserId =
+      req.query.user_id !== undefined && String(req.query.user_id).trim() !== ''
+        ? Number(req.query.user_id)
+        : null;
 
-    const row = rows[0];
-    if (req.user.role !== 'ADMIN' && row.user_id !== req.user.id) {
-      return res.status(403).json({
-        status: 'FORBIDDEN',
-        message: 'You are not authorized to view this invoice',
+    const resolved = await resolveInvoiceForViewer(req.params.id, {
+      ...req.user,
+      targetUserId,
+    });
+    if (resolved.errorStatus) {
+      return res.status(resolved.errorStatus).json({
+        status: resolved.errorStatus === 404 ? 'NOT_FOUND' : resolved.errorStatus === 403 ? 'FORBIDDEN' : 'ERROR',
+        message: resolved.errorMessage,
       });
     }
 
-    const [aggRows] = await pool.execute(
-      `SELECT COUNT(*) AS txn_count, COALESCE(SUM(amount), 0) AS txn_volume
-       FROM transactions
-       WHERE user_id = ?
-         AND status = 'SUCCESS'
-         AND DATE_FORMAT(created_at, '%Y-%m') = ?`,
-      [row.user_id, row.month]
-    );
-
-    const subtotal = Math.round(Number(row.subtotal || 0) * 100) / 100;
-    const gstAmount = Math.round(Number(row.gst_amount || 0) * 100) / 100;
-    const halfGst = Math.round((gstAmount / 2) * 100) / 100;
-    const totalAmount = Math.round(Number(row.total_amount || 0) * 100) / 100;
-
+    const preview = await buildInvoicePreviewPayload(resolved.invoice);
     return res.status(200).json({
       status: 'OK',
-      preview: {
-        ...formatInvoiceRow(row),
-        user_phone: row.user_phone || null,
-        user_company: row.user_company || null,
-        txn_count: Number(aggRows[0]?.txn_count || 0),
-        txn_volume: Math.round(Number(aggRows[0]?.txn_volume || 0) * 100) / 100,
-        tax_breakdown: {
-          subtotal,
-          cgst_9: halfGst,
-          sgst_9: Math.round((gstAmount - halfGst) * 100) / 100,
-          gst_total: gstAmount,
-          total_amount: totalAmount,
-        },
-        seller: {
-          name: 'Recharge Station Platform Pvt. Ltd.',
-          gstin: process.env.COMPANY_GSTIN || '27AABCR1234F1Z5',
-          state: process.env.COMPANY_STATE || 'Maharashtra',
-        },
-      },
+      preview,
     });
   } catch (err) {
     console.error('Invoice preview error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
-});
+}
 
-router.get('/invoices/:id/download', verifyToken, requireKycApproved, async (req, res) => {
-  const invoiceId = Number(req.params.id);
-  if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
-    return res.status(400).json({
-      status: 'ERROR',
-      message: 'Valid invoice ID is required',
-    });
-  }
+router.get('/invoices/:id/preview', verifyToken, requireKycApproved, handleInvoicePreview);
+router.get('/user/invoices/:id/preview', verifyToken, requireKycApproved, handleInvoicePreview);
+router.get('/retailer/invoices/:id/preview', verifyToken, requireKycApproved, handleInvoicePreview);
+router.get('/partner/invoices/:id/preview', verifyToken, requireKycApproved, handleInvoicePreview);
 
+async function handleInvoiceDownload(req, res) {
   try {
-    const [rows] = await pool.execute(
-      'SELECT * FROM gst_invoices WHERE id = ? LIMIT 1',
-      [invoiceId]
-    );
-    if (rows.length === 0) {
-      return res.status(404).json({
-        status: 'NOT_FOUND',
-        message: 'Invoice not found',
+    const targetUserId =
+      req.query.user_id !== undefined && String(req.query.user_id).trim() !== ''
+        ? Number(req.query.user_id)
+        : null;
+
+    const resolved = await resolveInvoiceForViewer(req.params.id, {
+      ...req.user,
+      targetUserId,
+    });
+    if (resolved.errorStatus) {
+      return res.status(resolved.errorStatus).json({
+        status: resolved.errorStatus === 404 ? 'NOT_FOUND' : resolved.errorStatus === 403 ? 'FORBIDDEN' : 'ERROR',
+        message: resolved.errorMessage,
       });
     }
 
-    const invoice = rows[0];
-    if (req.user.role !== 'ADMIN' && invoice.user_id !== req.user.id) {
-      return res.status(403).json({
-        status: 'FORBIDDEN',
-        message: 'You are not authorized to download this invoice',
-      });
-    }
-
-    return await streamInvoicePdf(invoice, res);
+    return await streamInvoicePdf(resolved.invoice, res);
   } catch (err) {
     console.error('Download invoice error:', err);
     if (!res.headersSent) {
@@ -218,6 +204,11 @@ router.get('/invoices/:id/download', verifyToken, requireKycApproved, async (req
       });
     }
   }
-});
+}
+
+router.get('/invoices/:id/download', verifyToken, requireKycApproved, handleInvoiceDownload);
+router.get('/user/invoices/:id/download', verifyToken, requireKycApproved, handleInvoiceDownload);
+router.get('/retailer/invoices/:id/download', verifyToken, requireKycApproved, handleInvoiceDownload);
+router.get('/partner/invoices/:id/download', verifyToken, requireKycApproved, handleInvoiceDownload);
 
 module.exports = router;

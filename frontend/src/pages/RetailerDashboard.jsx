@@ -33,7 +33,7 @@ const RETAILER_PATH_BY_TAB = {
   'report-ledger': '/user/reports/ledger',
   'report-daybook': '/user/reports/daybook',
   funds: '/user/funds',
-  invoices: '/user/reports/invoices',
+  invoices: '/user/invoice',
   'stocks-live': '/user/stocks',
   'margin-settings': '/user/margin-settings',
   'api-settings': '/user/api-settings',
@@ -41,18 +41,28 @@ const RETAILER_PATH_BY_TAB = {
   security: '/user/security',
 };
 
-const RETAILER_TAB_BY_PATH = Object.fromEntries(
-  Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
-);
+const RETAILER_TAB_BY_PATH = {
+  ...Object.fromEntries(
+    Object.entries(RETAILER_PATH_BY_TAB).map(([tab, route]) => [route, tab])
+  ),
+  '/user/invoices': 'invoices',
+  '/user/reports/invoices': 'invoices',
+  '/user/gst-invoice': 'invoices',
+  '/user/without-gst-invoice': 'invoices',
+  '/partner/invoice': 'invoices',
+  '/partner/invoices': 'invoices',
+  '/partner/reports/invoices': 'invoices',
+};
 
 export default function RetailerDashboard() {
   const { user, refreshUser, logout } = useAuth();
   const { refreshEvent } = useAutoRefresh();
   const location = useLocation();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState(
-    () => RETAILER_TAB_BY_PATH[location.pathname] || 'recharge'
-  );
+  const [activeTab, setActiveTab] = useState(() => {
+    const cleanPath = location.pathname.replace(/\/+$/, '') || '/user';
+    return RETAILER_TAB_BY_PATH[cleanPath] || 'recharge';
+  });
   const [transactions, setTransactions] = useState([]);
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -83,7 +93,8 @@ export default function RetailerDashboard() {
       navigate('/user/new-recharge', { replace: true });
       return;
     }
-    const matchedTab = RETAILER_TAB_BY_PATH[location.pathname];
+    const cleanPath = location.pathname.replace(/\/+$/, '') || '/user';
+    const matchedTab = RETAILER_TAB_BY_PATH[cleanPath];
     if (matchedTab) {
       setActiveTab(matchedTab);
     }
@@ -289,7 +300,7 @@ export default function RetailerDashboard() {
         icon: 'setting',
         items: [
           { id: 'margin-settings', label: 'Margin Settings' },
-          { id: 'invoices', label: 'GST Invoices & Receipts' },
+          { id: 'invoices', label: 'GST / Without GST Invoice' },
           { id: 'alerts', label: 'Profile / WhatsApp Alerts' },
           { id: 'security', label: 'Security / 2FA' },
           { id: 'ret-div', divider: true },

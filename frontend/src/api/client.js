@@ -88,8 +88,13 @@ function triggerBlobDownload(blobData, mimeType, fallbackFilename, contentDispos
 /**
  * Download an invoice PDF using the authenticated Axios client and trigger a browser save.
  */
-export async function downloadInvoicePdf(invoiceId, fallbackFilename = `invoice-${invoiceId}.pdf`) {
-  const response = await client.get(`/invoices/${invoiceId}/download`, {
+export async function downloadInvoicePdf(
+  invoiceId,
+  fallbackFilename = `invoice-${invoiceId}.pdf`,
+  routePrefix = '/invoices'
+) {
+  const safePrefix = String(routePrefix || '/invoices').replace(/\/+$/, '');
+  const response = await client.get(`${safePrefix}/${encodeURIComponent(invoiceId)}/download`, {
     responseType: 'blob',
   });
   triggerBlobDownload(

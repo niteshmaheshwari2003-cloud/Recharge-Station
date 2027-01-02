@@ -103,6 +103,7 @@ app.use('/api/v1/admin/settings', settingsRoutes);
 app.use('/api/v1/admin/daybook', daybookRoutes);
 app.use('/api/v1/admin/vendors', vendorRoutes);
 app.use('/api/v1', invoiceRoutes);
+app.use('/api', invoiceRoutes);
 app.use('/api/v1', complaintRoutes);
 app.use('/api/v1', marginRoutes);
 app.use('/api/v1', fundRoutes);

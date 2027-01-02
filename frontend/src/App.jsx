@@ -7,6 +7,8 @@ import RegisterPage from './pages/RegisterPage';
 import AdminDashboard from './pages/AdminDashboard';
 import RetailerDashboard from './pages/RetailerDashboard';
 
+const USER_PANEL_ROLES = ['RETAILER', 'APIUSER', 'DISTRIBUTOR', 'WHOLESALER'];
+
 function RootRedirect() {
   const { user, loading } = useAuth();
   if (loading) {
@@ -18,6 +20,24 @@ function RootRedirect() {
   }
   if (!user) return <Navigate to="/login" replace />;
   return <Navigate to={user.role === 'ADMIN' ? '/admin' : '/user'} replace />;
+}
+
+function InvoicesRedirect() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
+        Loading...
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  return (
+    <Navigate
+      to={user.role === 'ADMIN' ? '/admin/settings/invoices' : '/user/invoice'}
+      replace
+    />
+  );
 }
 
 function RetailerLegacyRedirect() {
@@ -36,6 +56,7 @@ export default function App() {
             <Route path="/" element={<RootRedirect />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+            <Route path="/invoices" element={<InvoicesRedirect />} />
             <Route
               path="/admin/*"
               element={
@@ -47,7 +68,7 @@ export default function App() {
             <Route
               path="/user/*"
               element={
-                <ProtectedRoute allowedRole="RETAILER">
+                <ProtectedRoute allowedRoles={USER_PANEL_ROLES}>
                   <RetailerDashboard />
                 </ProtectedRoute>
               }
@@ -56,7 +77,7 @@ export default function App() {
             <Route
               path="/partner/*"
               element={
-                <ProtectedRoute allowedRole="RETAILER">
+                <ProtectedRoute allowedRoles={USER_PANEL_ROLES}>
                   <RetailerDashboard />
                 </ProtectedRoute>
               }

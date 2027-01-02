@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-export default function ProtectedRoute({ children, allowedRole }) {
+export default function ProtectedRoute({ children, allowedRole, allowedRoles }) {
   const { user, loading, logout } = useAuth();
   const [hasToken, setHasToken] = useState(() => Boolean(localStorage.getItem('token')));
 
@@ -37,8 +37,15 @@ export default function ProtectedRoute({ children, allowedRole }) {
     return <Navigate to="/login" replace />;
   }
 
-  if (allowedRole && user.role !== allowedRole) {
-    const target = user.role === 'ADMIN' ? '/admin' : '/user';
+  const normalizedRole = String(user.role || '').toUpperCase();
+  const permittedList = Array.isArray(allowedRoles) && allowedRoles.length > 0
+    ? allowedRoles.map((r) => String(r).toUpperCase())
+    : allowedRole
+    ? [String(allowedRole).toUpperCase()]
+    : null;
+
+  if (permittedList && !permittedList.includes(normalizedRole)) {
+    const target = normalizedRole === 'ADMIN' ? '/admin' : '/user';
     return <Navigate to={target} replace />;
   }
 
