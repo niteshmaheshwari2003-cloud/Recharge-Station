@@ -1745,6 +1745,8 @@ router.get('/live-operator-stats', async (req, res) => {
         operator_name: stats.operator_name,
         circle_id: stats.circle_id,
         available_margin: stats.available_margin,
+        min_available_margin: stats.min_available_margin,
+        max_available_margin: stats.max_available_margin,
         available_margin_min: stats.available_margin_min,
         available_margin_max: stats.available_margin_max,
         has_circle_margin_range: stats.has_circle_margin_range,

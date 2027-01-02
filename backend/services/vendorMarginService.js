@@ -1373,7 +1373,7 @@ async function getUserLiveOperatorStats({
     if (cachedRaw) {
       try {
         const parsed = JSON.parse(cachedRaw);
-        if (parsed && parsed.operator_id === op) {
+        if (parsed && parsed.operator_id === op && Array.isArray(parsed.circle_vendor_margins)) {
           baseData = parsed;
           fromCache = true;
         }
@@ -1393,7 +1393,7 @@ async function getUserLiveOperatorStats({
       stockParams.push(...aliases);
     }
 
-    const [vendorRes, [switchRows], [stockAggRows], [stockCircleRows]] = await Promise.all([
+    const [vendorRes, [switchRows], [stockAggRows], [stockCircleRows], [vlmCircleRows]] = await Promise.all([
       getHighestMarginHealthyVendors({
         operator: op,
         circle: normCircleId || 'ALL',
@@ -1425,6 +1425,20 @@ async function getUserLiveOperatorStats({
            WHERE ${stockWhereSql}
            GROUP BY UPPER(TRIM(circle))`,
           stockParams
+        )
+        .catch(() => [[]]),
+      executor
+        .execute(
+          `SELECT UPPER(TRIM(vlm.circle)) AS circle_key,
+                  COALESCE(MAX(vlm.vendor_margin), 0) AS max_margin
+           FROM vendor_live_margins vlm
+           JOIN vendors v ON v.id = vlm.vendor_id
+           WHERE UPPER(TRIM(vlm.operator_code)) = ?
+             AND v.is_active = 1
+             AND COALESCE(v.is_deleted, 0) = 0
+             AND vlm.is_enabled = 1
+           GROUP BY UPPER(TRIM(vlm.circle))`,
+          [op]
         )
         .catch(() => [[]]),
     ]);
@@ -1493,6 +1507,15 @@ async function getUserLiveOperatorStats({
       vomByCircle.set(cKey, Math.max(prevMax, parseFloatMargin(r.vendor_margin)));
     }
 
+    const vlmByCircle = new Map();
+    for (const vRow of vlmCircleRows || []) {
+      const cKey = String(vRow.circle_key || 'ALL').trim().toUpperCase() || 'ALL';
+      const marginVal = parseFloatMargin(vRow.max_margin);
+      if (marginVal > 0) {
+        vlmByCircle.set(cKey, marginVal);
+      }
+    }
+
     const stockByCircle = new Map();
     for (const sRow of stockCircleRows || []) {
       const cKey = String(sRow.circle_key || 'ALL').trim().toUpperCase() || 'ALL';
@@ -1507,13 +1530,27 @@ async function getUserLiveOperatorStats({
       vomByCircle.size > 1 &&
       Math.max(...vomCircleValues) - Math.min(...vomCircleValues) > 0.0001;
 
+    const vlmCircleValues = Array.from(vlmByCircle.values());
+    const vlmHasDistinctCircles =
+      vlmByCircle.size > 1 &&
+      Math.max(...vlmCircleValues) - Math.min(...vlmCircleValues) > 0.0001;
+
+    const stockCircleValues = Array.from(stockByCircle.values());
+    const stockHasDistinctCircles =
+      stockByCircle.size > 1 &&
+      Math.max(...stockCircleValues) - Math.min(...stockCircleValues) > 0.0001;
+
     const rawCircleMarginPool = vomHasDistinctCircles
       ? vomCircleValues
-      : stockByCircle.size > 1
-      ? Array.from(stockByCircle.values())
+      : vlmHasDistinctCircles
+      ? vlmCircleValues
+      : stockHasDistinctCircles
+      ? stockCircleValues
       : vomCircleValues.length > 0
       ? vomCircleValues
-      : Array.from(stockByCircle.values());
+      : vlmCircleValues.length > 0
+      ? vlmCircleValues
+      : stockCircleValues;
 
     baseData = {
       operator_id: op,
@@ -1597,10 +1634,16 @@ async function getUserLiveOperatorStats({
       : [highestActiveVendorMargin]
   ).map((vm) => Math.max(0, Number((parseFloatMargin(vm) - roleSpread).toFixed(4))));
 
-  const availableMarginMin =
-    circleUserMargins.length > 0 ? Math.min(...circleUserMargins) : availableMargin;
-  const availableMarginMax =
-    circleUserMargins.length > 0 ? Math.max(...circleUserMargins, availableMargin) : availableMargin;
+  const availableMarginMin = Number(
+    (circleUserMargins.length > 0 ? Math.min(...circleUserMargins) : availableMargin).toFixed(4)
+  );
+  const availableMarginMax = Number(
+    (
+      circleUserMargins.length > 0
+        ? Math.max(...circleUserMargins, availableMargin)
+        : availableMargin
+    ).toFixed(4)
+  );
 
   return {
     operator_id: op,
@@ -1609,8 +1652,10 @@ async function getUserLiveOperatorStats({
     role_spread: roleSpread,
     highest_vendor_margin: highestActiveVendorMargin,
     available_margin: availableMargin,
-    available_margin_min: Number(availableMarginMin.toFixed(4)),
-    available_margin_max: Number(availableMarginMax.toFixed(4)),
+    min_available_margin: availableMarginMin,
+    max_available_margin: availableMarginMax,
+    available_margin_min: availableMarginMin,
+    available_margin_max: availableMarginMax,
     has_circle_margin_range: availableMarginMax - availableMarginMin > 0.0001,
     available_stock: Number(baseData.available_stock || 0),
     admin_status: baseData.admin_status || 'Active',
@@ -1897,6 +1942,8 @@ async function listUserRequiredMargins(userId) {
       admin_status: live.admin_status,
       available_stock: live.available_stock,
       available_margin: live.available_margin,
+      min_available_margin: live.min_available_margin,
+      max_available_margin: live.max_available_margin,
       available_margin_min: live.available_margin_min,
       available_margin_max: live.available_margin_max,
       has_circle_margin_range: live.has_circle_margin_range,
@@ -1918,6 +1965,8 @@ async function listUserRequiredMargins(userId) {
       admin_status: live.admin_status,
       available_stock: live.available_stock,
       available_margin: live.available_margin,
+      min_available_margin: live.min_available_margin,
+      max_available_margin: live.max_available_margin,
       available_margin_min: live.available_margin_min,
       available_margin_max: live.available_margin_max,
       has_circle_margin_range: live.has_circle_margin_range,

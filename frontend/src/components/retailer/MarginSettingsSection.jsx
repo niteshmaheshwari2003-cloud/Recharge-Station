@@ -18,9 +18,18 @@ const OPERATOR_META = {
 };
 
 function formatLiveAvailableRange(item) {
-  const minVal = Number(item?.available_margin_min ?? item?.available_margin ?? 0);
-  const maxVal = Number(item?.available_margin_max ?? item?.available_margin ?? 0);
-  if (Number.isFinite(minVal) && Number.isFinite(maxVal) && maxVal - minVal > 0.0001) {
+  const minVal = Number(
+    item?.min_available_margin ?? item?.available_margin_min ?? item?.available_margin ?? 0
+  );
+  const maxVal = Number(
+    item?.max_available_margin ?? item?.available_margin_max ?? item?.available_margin ?? 0
+  );
+  if (
+    Number.isFinite(minVal) &&
+    Number.isFinite(maxVal) &&
+    minVal < maxVal &&
+    maxVal - minVal > 0.0001
+  ) {
     return `${minVal.toFixed(2)}% – ${maxVal.toFixed(2)}% (by circle)`;
   }
   return `${(Number.isFinite(maxVal) ? maxVal : 0).toFixed(2)}%`;
