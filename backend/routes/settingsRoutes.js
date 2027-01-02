@@ -5,6 +5,12 @@ const { connection, rechargeQueue } = require('../config/queue');
 const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
 const { sendSms } = require('../services/smsService');
 const { sendTestEmail } = require('../services/emailService');
+const { emitToRoom } = require('../services/socketService');
+const {
+  getAutoWalletLoadEnabled,
+  setAutoWalletLoadEnabled,
+  parseBoolSetting,
+} = require('../services/systemSettingsService');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -100,6 +106,48 @@ router.put('/profile', async (req, res) => {
     });
   } catch (err) {
     console.error('Update admin profile error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+// 1.5 Payment / Fund Settings (/admin/settings/payment)
+router.get('/payment', async (_req, res) => {
+  try {
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+    return res.status(200).json({
+      status: 'OK',
+      auto_wallet_load_enabled: autoWalletLoadEnabled,
+    });
+  } catch (err) {
+    console.error('Get payment settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/payment', async (req, res) => {
+  try {
+    const current = await getAutoWalletLoadEnabled();
+    const nextVal =
+      req.body?.auto_wallet_load_enabled !== undefined
+        ? parseBoolSetting(req.body.auto_wallet_load_enabled, current)
+        : !current;
+
+    const saved = await setAutoWalletLoadEnabled(nextVal);
+
+    await Promise.all([
+      emitToRoom('admin', 'fund-settings:updated', { auto_wallet_load_enabled: saved }),
+      emitToRoom('retailers', 'fund-settings:updated', { auto_wallet_load_enabled: saved }),
+    ]).catch(() => {});
+
+    return res.status(200).json({
+      status: 'OK',
+      auto_wallet_load_enabled: saved,
+      message: saved
+        ? 'Instant Auto Wallet Load (IMPS / NEFT / RTGS) enabled.'
+        : 'Instant Auto Wallet Load (IMPS / NEFT / RTGS) disabled and hidden from User Panel.',
+    });
+  } catch (err) {
+    console.error('Update payment settings error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

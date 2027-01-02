@@ -4,6 +4,7 @@ import StatusBadge from './StatusBadge';
 import AdminCompanyBanksSection from './AdminCompanyBanksSection';
 import AdminVanLogsSection from './AdminVanLogsSection';
 import AdminBankLedgerSection from './AdminBankLedgerSection';
+import AdminAutoWalletToggleCard from './AdminAutoWalletToggleCard';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
 
 export default function AdminFundsSection({
@@ -129,6 +130,7 @@ export default function AdminFundsSection({
 
   return (
     <div className="space-y-6">
+      <AdminAutoWalletToggleCard onBanner={onBanner} compact />
       {!forcedSubTab && (
         <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200 shadow-sm">
           <button

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { getSocket } from '../socket';
 import StatusBadge from './StatusBadge';
 import { resolveBankQrUrl } from './AdminCompanyBanksSection';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatters';
@@ -7,6 +8,7 @@ import { formatDateTime, formatINR, getApiErrorMessage } from '../utils/formatte
 const PAYMENT_MODES = ['IMPS', 'NEFT', 'RTGS', 'UPI', 'CASH', 'OTHER'];
 
 export default function RetailerFundsSection({ onBanner }) {
+  const [autoWalletLoadEnabled, setAutoWalletLoadEnabled] = useState(false);
   const [virtualAccount, setVirtualAccount] = useState(null);
   const [vanTransactions, setVanTransactions] = useState([]);
   const [banks, setBanks] = useState([]);
@@ -24,13 +26,28 @@ export default function RetailerFundsSection({ onBanner }) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [vaRes, banksRes, reqsRes] = await Promise.all([
-        client.get('/retailer/virtual-account'),
+      const [settingsRes, banksRes, reqsRes] = await Promise.all([
+        client.get('/retailer/fund-settings').catch(() => ({ data: { auto_wallet_load_enabled: false } })),
         client.get('/retailer/banks'),
         client.get('/retailer/fund-requests'),
       ]);
-      setVirtualAccount(vaRes.data.virtual_account || null);
-      setVanTransactions(vaRes.data.transactions || []);
+      const isAutoEnabled = Boolean(settingsRes.data?.auto_wallet_load_enabled);
+      setAutoWalletLoadEnabled(isAutoEnabled);
+
+      if (isAutoEnabled) {
+        try {
+          const vaRes = await client.get('/retailer/virtual-account');
+          setVirtualAccount(vaRes.data.virtual_account || null);
+          setVanTransactions(vaRes.data.transactions || []);
+        } catch {
+          setVirtualAccount(null);
+          setVanTransactions([]);
+        }
+      } else {
+        setVirtualAccount(null);
+        setVanTransactions([]);
+      }
+
       const bankList = banksRes.data.banks || [];
       setBanks(bankList);
       setRequests(reqsRes.data.fund_requests || []);
@@ -44,6 +61,20 @@ export default function RetailerFundsSection({ onBanner }) {
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+    const handleSettingChange = (payload) => {
+      if (payload?.auto_wallet_load_enabled !== undefined) {
+        loadData();
+      }
+    };
+    sock.on('fund-settings:updated', handleSettingChange);
+    return () => {
+      sock.off('fund-settings:updated', handleSettingChange);
+    };
   }, [loadData]);
 
   async function copyValue(key, text) {
@@ -88,6 +119,7 @@ export default function RetailerFundsSection({ onBanner }) {
 
   return (
     <div className="space-y-6">
+      {autoWalletLoadEnabled && (
       <div className="rounded-xl bg-gradient-to-br from-indigo-50 via-white to-emerald-50 p-6 border border-indigo-200 shadow-sm space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -211,6 +243,7 @@ export default function RetailerFundsSection({ onBanner }) {
           </div>
         )}
       </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-7 rounded-xl bg-white p-5 border border-slate-200 shadow-sm">

@@ -10,6 +10,7 @@ const { sendOtpEmail } = require('../services/emailService');
 const { recordAuthActivity } = require('../utils/geoLookup');
 const { ensureKycSchema } = require('../services/kycService');
 const { ensureUserConfigSchema } = require('../services/userConfigService');
+const { getAutoWalletLoadEnabled } = require('../services/systemSettingsService');
 const {
   ensureRolesSchema,
   getRolePermissionsMap,
@@ -668,7 +669,10 @@ router.get('/me', verifyToken, async (req, res) => {
       });
     }
 
-    const sanitized = await buildAuthenticatedUser(rows[0]);
+    const [sanitized, autoWalletLoadEnabled] = await Promise.all([
+      buildAuthenticatedUser(rows[0]),
+      getAutoWalletLoadEnabled().catch(() => false),
+    ]);
     const creditDues =
       sanitized.wallet_balance < 0
         ? Math.round(Math.abs(sanitized.wallet_balance) * 100) / 100
@@ -679,10 +683,12 @@ router.get('/me', verifyToken, async (req, res) => {
       wallet_balance: sanitized.wallet_balance,
       credit_limit: 0,
       credit_dues: creditDues,
+      auto_wallet_load_enabled: autoWalletLoadEnabled,
       user: {
         ...sanitized,
         credit_limit: 0,
         credit_dues: creditDues,
+        auto_wallet_load_enabled: autoWalletLoadEnabled,
       },
     });
   } catch (err) {

@@ -258,7 +258,9 @@ CREATE TABLE IF NOT EXISTS operator_switches (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO system_settings (setting_key, setting_value)
-VALUES ('global_recharge_enabled', '1');
+VALUES
+  ('global_recharge_enabled', '1'),
+  ('auto_wallet_load_enabled', '0');
 
 INSERT IGNORE INTO operator_switches (operator_code, is_enabled, primary_vendor_id, backup_vendor_id)
 VALUES

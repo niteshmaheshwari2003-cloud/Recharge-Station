@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import AdminAutoWalletToggleCard from '../AdminAutoWalletToggleCard';
 import TwoFactorSettingsSection from '../TwoFactorSettingsSection';
 import { formatDateTime, getApiErrorMessage } from '../../utils/formatters';
 
@@ -136,6 +137,8 @@ export default function AdminSettingProfileSection({ onBanner }) {
           </form>
         )}
       </div>
+
+      <AdminAutoWalletToggleCard onBanner={onBanner} />
 
       <TwoFactorSettingsSection onBanner={onBanner} />
     </div>

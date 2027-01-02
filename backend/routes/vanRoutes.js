@@ -3,6 +3,12 @@ const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin, requirePermission, requireKycApproved } = require('../middleware/auth');
 const { creditUserWallet } = require('../services/settlement');
+const {
+  getAutoWalletLoadEnabled,
+  setAutoWalletLoadEnabled,
+  parseBoolSetting,
+} = require('../services/systemSettingsService');
+const { emitToRoom } = require('../services/socketService');
 
 const router = express.Router();
 
@@ -112,6 +118,17 @@ async function getOrCreateVirtualAccount(userRow) {
 }
 
 async function processVanCredit(input, rawPayload = null) {
+  const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+  if (!autoWalletLoadEnabled) {
+    return {
+      httpStatus: 403,
+      body: {
+        status: 'DISABLED',
+        message: 'Instant Auto Wallet Load is currently disabled by Admin.',
+      },
+    };
+  }
+
   const vanNumber = String(input?.van_number || '').trim().toUpperCase();
   const utr = String(input?.utr || '').trim().slice(0, 100);
   const mode = String(input?.mode || '').trim().toUpperCase();
@@ -284,8 +301,33 @@ async function processVanCredit(input, rawPayload = null) {
   }
 }
 
+async function handleGetFundSettings(_req, res) {
+  try {
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+    return res.status(200).json({
+      status: 'OK',
+      auto_wallet_load_enabled: autoWalletLoadEnabled,
+    });
+  } catch (err) {
+    console.error('Get retailer fund settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+}
+
+router.get('/retailer/fund-settings', verifyToken, requireKycApproved, handleGetFundSettings);
+router.get('/user/fund-settings', verifyToken, requireKycApproved, handleGetFundSettings);
+
 router.get('/retailer/virtual-account', verifyToken, requireKycApproved, async (req, res) => {
   try {
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+    if (!autoWalletLoadEnabled) {
+      return res.status(403).json({
+        status: 'FEATURE_DISABLED',
+        auto_wallet_load_enabled: false,
+        message: 'Instant Auto Wallet Load is currently disabled by Admin.',
+      });
+    }
+
     const [userRows] = await pool.execute(
       'SELECT id, name, email, role FROM users WHERE id = ? LIMIT 1',
       [req.user.id]
@@ -305,6 +347,7 @@ router.get('/retailer/virtual-account', verifyToken, requireKycApproved, async (
 
     return res.status(200).json({
       status: 'OK',
+      auto_wallet_load_enabled: true,
       provider: getVanConfig().provider,
       virtual_account: formatVirtualAccount(va),
       transactions: recentRows.map(formatVanTransaction),
@@ -316,6 +359,19 @@ router.get('/retailer/virtual-account', verifyToken, requireKycApproved, async (
 });
 
 router.post('/webhooks/van-credit', async (req, res) => {
+  try {
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+    if (!autoWalletLoadEnabled) {
+      return res.status(403).json({
+        status: 'DISABLED',
+        message: 'Instant Auto Wallet Load is currently disabled by Admin.',
+      });
+    }
+  } catch (err) {
+    console.error('Check auto_wallet_load_enabled error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+
   if (!verifyVanWebhookSecret(req)) {
     return res.status(401).json({
       status: 'UNAUTHORIZED',
@@ -325,6 +381,44 @@ router.post('/webhooks/van-credit', async (req, res) => {
 
   const result = await processVanCredit(req.body, req.body);
   return res.status(result.httpStatus).json(result.body);
+});
+
+router.get('/admin/van-settings', verifyToken, requireAdmin, requirePermission('wallet', 'view'), async (_req, res) => {
+  try {
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+    return res.status(200).json({
+      status: 'OK',
+      auto_wallet_load_enabled: autoWalletLoadEnabled,
+    });
+  } catch (err) {
+    console.error('Get VAN settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/admin/van-settings', verifyToken, requireAdmin, requirePermission('wallet', 'edit'), async (req, res) => {
+  try {
+    const current = await getAutoWalletLoadEnabled();
+    const nextVal =
+      req.body?.auto_wallet_load_enabled !== undefined
+        ? parseBoolSetting(req.body.auto_wallet_load_enabled, current)
+        : !current;
+    const saved = await setAutoWalletLoadEnabled(nextVal);
+    await Promise.all([
+      emitToRoom('admin', 'fund-settings:updated', { auto_wallet_load_enabled: saved }),
+      emitToRoom('retailers', 'fund-settings:updated', { auto_wallet_load_enabled: saved }),
+    ]).catch(() => {});
+    return res.status(200).json({
+      status: 'OK',
+      auto_wallet_load_enabled: saved,
+      message: saved
+        ? 'Instant Auto Wallet Load (IMPS / NEFT / RTGS) enabled.'
+        : 'Instant Auto Wallet Load (IMPS / NEFT / RTGS) disabled.',
+    });
+  } catch (err) {
+    console.error('Update VAN settings error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
 });
 
 router.get('/admin/van-transactions', verifyToken, requireAdmin, requirePermission('wallet', 'view'), async (req, res) => {
@@ -373,8 +467,11 @@ router.get('/admin/van-transactions', verifyToken, requireAdmin, requirePermissi
        ORDER BY va.id ASC`
     );
 
+    const autoWalletLoadEnabled = await getAutoWalletLoadEnabled();
+
     return res.status(200).json({
       status: 'OK',
+      auto_wallet_load_enabled: autoWalletLoadEnabled,
       provider: getVanConfig().provider,
       virtual_accounts: vaRows.map(formatVirtualAccount),
       transactions: rows.map(formatVanTransaction),
