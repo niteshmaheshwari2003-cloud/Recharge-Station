@@ -8,6 +8,7 @@ const {
 } = require('../services/rechargeService');
 const { validateExtRechargeAmount } = require('../services/planService');
 const { ensureUserConfigSchema } = require('../services/userConfigService');
+const { ensureVendorMarginProtectionSchema } = require('../services/vendorMarginService');
 
 const MOBILE_NUMBER_REGEX = /^[6-9]\d{9}$/;
 
@@ -245,6 +246,13 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       : null;
   const parsedAmount = Number(req.body?.amount);
   const amount = Math.round(parsedAmount * 100) / 100;
+  const minMarginParam =
+    req.body?.min_margin ??
+    req.body?.req_margin ??
+    req.body?.required_margin ??
+    req.query?.min_margin ??
+    req.query?.req_margin ??
+    null;
   const rawClientTxnId =
     req.body?.client_txn_id ??
     req.body?.client_id ??
@@ -297,6 +305,7 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       operator,
       circle,
       amount,
+      minMargin: minMarginParam,
       userReqId: clientTxnId,
       clientTxnId,
     });
@@ -311,6 +320,9 @@ router.post('/ext/recharge', verifyApiKey, async (req, res) => {
       operator: outcome.operator,
       circle: outcome.circle,
       amount: outcome.amount,
+      user_margin: outcome.user_margin,
+      commission_amt: outcome.commission_amt,
+      charged_amt: outcome.charged_amt,
       closing_balance: outcome.closing_balance,
       message: 'Recharge accepted and queued for processing',
     });
@@ -400,10 +412,14 @@ router.get('/ext/status', verifyApiKey, async (req, res) => {
 // ==========================================
 router.get('/retailer/api-settings', verifyToken, requireKycApproved, async (req, res) => {
   try {
+    await ensureVendorMarginProtectionSchema();
     const cred = await ensureUserApiCredential(req.user.id);
     if (!cred) {
       return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
     }
+    const [uRows] = await pool.execute('SELECT required_margin FROM users WHERE id = ? LIMIT 1', [
+      req.user.id,
+    ]);
     return res.status(200).json({
       status: 'OK',
       settings: {
@@ -411,6 +427,7 @@ router.get('/retailer/api-settings', verifyToken, requireKycApproved, async (req
         whitelisted_ips: cred.whitelisted_ips || '',
         callback_url: cred.callback_url || '',
         is_api_enabled: Boolean(cred.is_api_enabled),
+        required_margin: Number(Number.parseFloat(uRows[0]?.required_margin || 0).toFixed(4)),
         last_used_at: cred.last_used_at || null,
         updated_at: cred.updated_at || null,
       },
@@ -469,6 +486,7 @@ router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req
   }
 
   try {
+    await ensureVendorMarginProtectionSchema();
     await ensureUserApiCredential(req.user.id);
     await pool.execute(
       `UPDATE api_credentials
@@ -476,10 +494,26 @@ router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req
        WHERE user_id = ?`,
       [whitelistedIps || null, callbackUrl ? callbackUrl.slice(0, 255) : null, req.user.id]
     );
-    const [rows] = await pool.execute(
-      'SELECT api_key, whitelisted_ips, callback_url, is_api_enabled, last_used_at, updated_at FROM api_credentials WHERE user_id = ? LIMIT 1',
-      [req.user.id]
-    );
+    if (req.body?.required_margin !== undefined && req.body?.required_margin !== null && String(req.body.required_margin).trim() !== '') {
+      const parsedReqMargin = Number.parseFloat(req.body.required_margin);
+      if (!Number.isFinite(parsedReqMargin) || parsedReqMargin < 0 || parsedReqMargin > 100) {
+        return res.status(400).json({
+          status: 'ERROR',
+          message: 'required_margin must be between 0 and 100',
+        });
+      }
+      await pool.execute('UPDATE users SET required_margin = ? WHERE id = ?', [
+        Number(parsedReqMargin.toFixed(4)),
+        req.user.id,
+      ]);
+    }
+    const [[rows], [uRows]] = await Promise.all([
+      pool.execute(
+        'SELECT api_key, whitelisted_ips, callback_url, is_api_enabled, last_used_at, updated_at FROM api_credentials WHERE user_id = ? LIMIT 1',
+        [req.user.id]
+      ),
+      pool.execute('SELECT required_margin FROM users WHERE id = ? LIMIT 1', [req.user.id]),
+    ]);
     return res.status(200).json({
       status: 'OK',
       message: 'Developer API settings saved successfully.',
@@ -488,6 +522,7 @@ router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req
         whitelisted_ips: rows[0].whitelisted_ips || '',
         callback_url: rows[0].callback_url || '',
         is_api_enabled: Boolean(rows[0].is_api_enabled),
+        required_margin: Number(Number.parseFloat(uRows[0]?.required_margin || 0).toFixed(4)),
       },
     });
   } catch (err) {

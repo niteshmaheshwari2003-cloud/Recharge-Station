@@ -7,6 +7,8 @@ const {
   ensureVendorMarginProtectionSchema,
   getBlockBelowSpreadSetting,
   setBlockBelowSpreadSetting,
+  getAutoSwitchHighestMarginSetting,
+  setAutoSwitchHighestMarginSetting,
   getUnacknowledgedMarginDropCount,
   updateVendorLiveMargin,
   syncVendorMarginsFromApi,
@@ -34,6 +36,7 @@ router.get('/switches', async (req, res) => {
     );
     const globalEnabled =
       settingRows.length === 0 ? true : String(settingRows[0].setting_value) !== '0';
+    const autoSwitchHighest = await getAutoSwitchHighestMarginSetting();
 
     const [operatorRows] = await pool.execute(
       `SELECT os.id, os.operator_code, os.is_enabled, os.primary_vendor_id, os.backup_vendor_id,
@@ -54,6 +57,7 @@ router.get('/switches', async (req, res) => {
     return res.status(200).json({
       status: 'OK',
       global_recharge_enabled: globalEnabled,
+      auto_switch_highest_margin: autoSwitchHighest,
       operators: operatorRows.map((row) => ({
         ...row,
         is_enabled: Boolean(row.is_enabled),
@@ -336,8 +340,9 @@ router.get('/vendor-margins', async (req, res) => {
        JOIN vendors v ON v.id = vom.vendor_id
        ORDER BY vom.operator_code ASC, vom.vendor_margin_percent DESC, v.priority ASC, v.id ASC`
     );
-    const [blockBelowSpread, unacknowledgedDropCount] = await Promise.all([
+    const [blockBelowSpread, autoSwitchHighest, unacknowledgedDropCount] = await Promise.all([
       getBlockBelowSpreadSetting(),
+      getAutoSwitchHighestMarginSetting(),
       getUnacknowledgedMarginDropCount(),
     ]);
 
@@ -345,6 +350,7 @@ router.get('/vendor-margins', async (req, res) => {
       status: 'OK',
       platform_spread_percent: PLATFORM_SPREAD_PERCENT,
       admin_block_below_spread: blockBelowSpread,
+      auto_switch_highest_margin: autoSwitchHighest,
       unacknowledged_drop_count: unacknowledgedDropCount,
       vendor_margins: rows.map(formatVendorMargin),
     });
@@ -566,6 +572,36 @@ router.put('/margin-protection', async (req, res) => {
     });
   } catch (err) {
     console.error('Update margin protection error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/routing-auto-switch', async (req, res) => {
+  try {
+    const enabled = await getAutoSwitchHighestMarginSetting();
+    return res.status(200).json({
+      status: 'OK',
+      auto_switch_highest_margin: enabled,
+      platform_spread_percent: PLATFORM_SPREAD_PERCENT,
+    });
+  } catch (err) {
+    console.error('Get routing auto-switch error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/routing-auto-switch', async (req, res) => {
+  try {
+    const current = await getAutoSwitchHighestMarginSetting();
+    const nextEnabled = parseBooleanFlag(req.body?.auto_switch_highest_margin, current);
+    await setAutoSwitchHighestMarginSetting(nextEnabled);
+    return res.status(200).json({
+      status: 'OK',
+      auto_switch_highest_margin: nextEnabled,
+      platform_spread_percent: PLATFORM_SPREAD_PERCENT,
+    });
+  } catch (err) {
+    console.error('Update routing auto-switch error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

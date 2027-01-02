@@ -218,6 +218,9 @@ async function handleRechargeSubmit(req, res) {
       req.body?.user_req_id ??
       null;
 
+    const minMarginParam =
+      req.body?.min_margin ?? req.body?.req_margin ?? req.body?.required_margin ?? null;
+
     const outcome = await executeRechargeRequest({
       userId: user.id,
       isUserActive: Boolean(user.is_active),
@@ -228,6 +231,7 @@ async function handleRechargeSubmit(req, res) {
       operator,
       circle: req.body?.circle || null,
       amount,
+      minMargin: minMarginParam,
       userReqId: rawClientTxnId,
       clientTxnId: rawClientTxnId,
     });

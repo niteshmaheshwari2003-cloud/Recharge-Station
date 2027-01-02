@@ -1,6 +1,10 @@
 const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireKycApproved } = require('../middleware/auth');
+const {
+  getUserRequiredMarginProfile,
+  updateUserRequiredMarginProfile,
+} = require('../services/vendorMarginService');
 
 const router = express.Router();
 
@@ -1509,6 +1513,46 @@ router.get('/dashboard-summary', async (req, res) => {
     });
   } catch (err) {
     console.error('Retailer dashboard summary error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+// ============================================================================
+// 7. USER REQUIRED MARGIN SETTINGS (DEFAULT & PER-OPERATOR)
+// ============================================================================
+router.get('/required-margins', async (req, res) => {
+  try {
+    const profile = await getUserRequiredMarginProfile(req.user.id);
+    return res.status(200).json({
+      status: 'OK',
+      ...profile,
+    });
+  } catch (err) {
+    console.error('Get required margins error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/required-margins', async (req, res) => {
+  try {
+    const defaultRequiredMargin =
+      req.body?.default_required_margin ?? req.body?.required_margin;
+    const operators = Array.isArray(req.body?.operators) ? req.body.operators : [];
+    const profile = await updateUserRequiredMarginProfile({
+      userId: req.user.id,
+      defaultRequiredMargin,
+      operators,
+    });
+    return res.status(200).json({
+      status: 'OK',
+      message: 'Required margin settings saved.',
+      ...profile,
+    });
+  } catch (err) {
+    if (err.message && err.message.includes('between 0 and 100')) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
+    console.error('Update required margins error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

@@ -11,7 +11,7 @@ const {
   reserveAndDeductStockInTx,
 } = require('./stockService');
 const { buildRoutingPlan } = require('./routingService');
-const { getBlockBelowSpreadSetting } = require('./vendorMarginService');
+const { getEffectiveUserRequiredMargin } = require('./vendorMarginService');
 const { emitRechargeUpdated } = require('./socketService');
 const { ensureDispatchColumns } = require('./dispatchService');
 
@@ -40,6 +40,7 @@ async function executeRechargeRequest({
   operator,
   circle = null,
   amount,
+  minMargin = null,
   userReqId = null,
   clientTxnId = null,
 }) {
@@ -203,7 +204,7 @@ async function executeRechargeRequest({
       throw stockErr;
     }
 
-    // Pre-hit highest-margin healthy vendor check + spread protection
+    // Pre-hit highest-margin healthy vendor check (do NOT auto-pause/block <= 1% vendor margins)
     const preHitPlan = await buildRoutingPlan({
       user_id: userId,
       operator: operatorCode,
@@ -234,27 +235,9 @@ async function executeRechargeRequest({
       if (selectedVendorMargin > 0 || rawVendorMargin <= 0) {
         rawVendorMargin = selectedVendorMargin;
       } else if (selectedVendor.vendor_margin !== undefined && selectedVendor.vendor_margin !== null) {
-        // Respect explicit low vendor margin (< 1%) on selected vendor rather than masking it
+        // Respect explicit low vendor margin (e.g. 0.50% -> user_margin = 0%)
         rawVendorMargin = selectedVendorMargin;
       }
-    }
-
-    const blockBelowSpread = await getBlockBelowSpreadSetting(conn);
-    if (blockBelowSpread && rawVendorMargin < PLATFORM_SPREAD_PERCENT) {
-      await conn.rollback();
-      throw new RechargeRequestError(
-        400,
-        'BLOCKED',
-        `Recharge blocked by spread protection: live vendor margin (${rawVendorMargin.toFixed(
-          2
-        )}%) is below ${PLATFORM_SPREAD_PERCENT.toFixed(1)}% platform spread.`,
-        {
-          vendor_margin: rawVendorMargin,
-          min_required_margin: PLATFORM_SPREAD_PERCENT,
-          vendor_id: selectedVendor?.id || null,
-        },
-        'BELOW_PLATFORM_SPREAD'
-      );
     }
 
     const financials = calculateRechargeFinancials(cleanAmount, rawVendorMargin);
@@ -266,6 +249,50 @@ async function executeRechargeRequest({
       vendor_comm: vendorComm,
       admin_profit: adminProfit,
     } = financials;
+
+    // Enforce user's per-operator / default / request-level required_margin before deducting wallet
+    let reqMarginMeta;
+    try {
+      reqMarginMeta = await getEffectiveUserRequiredMargin({
+        userId,
+        operatorCode,
+        overrideMinMargin: minMargin,
+        executor: conn,
+      });
+    } catch (marginErr) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        400,
+        'FAILED',
+        marginErr.message || 'Invalid min_margin value',
+        {},
+        'INVALID_MIN_MARGIN'
+      );
+    }
+
+    const effectiveRequiredMargin = Number(reqMarginMeta.effectiveRequiredMargin || 0);
+    if (userMargin < effectiveRequiredMargin) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        400,
+        'FAILED',
+        `Available margin (${userMargin}%) is below your required margin (${effectiveRequiredMargin}%)`,
+        {
+          user_margin: userMargin,
+          required_margin: effectiveRequiredMargin,
+          margin_source: reqMarginMeta.source,
+          operator: operatorCode,
+        },
+        'MARGIN_BELOW_REQUIRED'
+      );
+    }
+
+    const routingLabel = selectedVendor
+      ? `${selectedVendor.name} (#${selectedVendor.id})`
+      : 'Demo / No Active Vendor';
+    const routingModeLabel =
+      preHitPlan.autoSwitchHighestMargin === false ? 'PRIORITY' : 'HIGHEST_MARGIN_AUTO';
+    const routingDecision = `${routingLabel} | Vendor Margin: ${vendorMargin}% | Spread: ${PLATFORM_SPREAD_PERCENT}% | User Margin: ${userMargin}% | Mode: ${routingModeLabel}`;
 
     const minKeepBalance = Math.max(0, Number(blockAmount || 0)) - Math.max(0, Number(creditLimit || 0));
     const [updateResult] = await conn.execute(
@@ -295,9 +322,9 @@ async function executeRechargeRequest({
          vendor_margin_percent, vendor_margin_amount,
          retailer_comm_percent, retailer_comm_amount, net_profit_amount,
          user_comm, vendor_comm, net_debit, admin_profit,
-         stock_id, status, req_time, our_txn_id, user_req_id, client_txn_id
+         stock_id, routing_decision, status, req_time, our_txn_id, user_req_id, client_txn_id
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
       [
         txnId,
         userId,
@@ -319,6 +346,7 @@ async function executeRechargeRequest({
         chargedAmt,
         adminProfit,
         stockReservation.stock_id,
+        routingDecision,
         ourTxnId,
         cleanUserReqId,
         cleanClientTxnId,

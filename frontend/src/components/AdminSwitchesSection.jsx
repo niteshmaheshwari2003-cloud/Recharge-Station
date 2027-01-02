@@ -18,6 +18,7 @@ export default function AdminSwitchesSection({
   const [savingKey, setSavingKey] = useState('');
   const [thresholdDrafts, setThresholdDrafts] = useState({});
   const [vendorMargins, setVendorMargins] = useState([]);
+  const [autoSwitchHighestMargin, setAutoSwitchHighestMargin] = useState(true);
   const [marginDrafts, setMarginDrafts] = useState({});
   const [routingAlerts, setRoutingAlerts] = useState([]);
   const [loadingExtras, setLoadingExtras] = useState(true);
@@ -31,6 +32,11 @@ export default function AdminSwitchesSection({
       ]);
       const list = marginsRes.data.vendor_margins || [];
       setVendorMargins(list);
+      setAutoSwitchHighestMargin(
+        marginsRes.data.auto_switch_highest_margin !== undefined
+          ? Boolean(marginsRes.data.auto_switch_highest_margin)
+          : true
+      );
       const nextDrafts = {};
       for (const row of list) {
         nextDrafts[`${row.vendor_id}-${row.operator_code}`] = String(row.vendor_margin_percent);
@@ -186,6 +192,27 @@ export default function AdminSwitchesSection({
     }
   }
 
+  async function handleToggleAutoSwitchHighest() {
+    setSavingKey('auto-switch-highest');
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.put('/admin/routing-auto-switch', {
+        auto_switch_highest_margin: !autoSwitchHighestMargin,
+      });
+      setAutoSwitchHighestMargin(Boolean(data.auto_switch_highest_margin));
+      onBanner?.({
+        type: 'success',
+        text: data.auto_switch_highest_margin
+          ? 'Highest-Margin Auto-Switch routing ENABLED.'
+          : 'Highest-Margin Auto-Switch routing DISABLED.',
+      });
+    } catch (err) {
+      onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to toggle auto-switch') });
+    } finally {
+      setSavingKey('');
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
@@ -198,22 +225,38 @@ export default function AdminSwitchesSection({
             Instantly pause or resume all incoming recharge requests across every operator and partner.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={savingKey === 'global'}
-          onClick={handleToggleGlobal}
-          className={`rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm disabled:opacity-50 ${
-            globalRechargeEnabled
-              ? 'bg-rose-600 hover:bg-rose-700'
-              : 'bg-emerald-600 hover:bg-emerald-700'
-          }`}
-        >
-          {savingKey === 'global'
-            ? 'Updating...'
-            : globalRechargeEnabled
-            ? 'Turn Global OFF (Pause All)'
-            : 'Turn Global ON (Resume All)'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={savingKey === 'auto-switch-highest'}
+            onClick={handleToggleAutoSwitchHighest}
+            className={`rounded-xl border px-4 py-2.5 text-xs font-bold shadow-sm disabled:opacity-50 ${
+              autoSwitchHighestMargin
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {autoSwitchHighestMargin
+              ? 'Auto-Switch Highest Margin: ON'
+              : 'Auto-Switch Highest Margin: OFF'}
+          </button>
+          <button
+            type="button"
+            disabled={savingKey === 'global'}
+            onClick={handleToggleGlobal}
+            className={`rounded-xl px-5 py-2.5 text-sm font-bold text-white shadow-sm disabled:opacity-50 ${
+              globalRechargeEnabled
+                ? 'bg-rose-600 hover:bg-rose-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
+            }`}
+          >
+            {savingKey === 'global'
+              ? 'Updating...'
+              : globalRechargeEnabled
+              ? 'Turn Global OFF (Pause All)'
+              : 'Turn Global ON (Resume All)'}
+          </button>
+        </div>
       </div>
 
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">

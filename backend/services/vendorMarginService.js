@@ -76,8 +76,42 @@ async function ensureVendorMarginProtectionSchema() {
 
     await pool.execute(
       `INSERT IGNORE INTO system_settings (setting_key, setting_value)
-       VALUES ('admin_block_below_spread', '0')`
+       VALUES ('admin_block_below_spread', '0'),
+              ('auto_switch_highest_margin', '1')`
     );
+
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS user_operator_required_margins (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        operator_code VARCHAR(50) NOT NULL,
+        required_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_uorm_user_op (user_id, operator_code),
+        CONSTRAINT fk_uorm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    try {
+      const [userReqCol] = await pool.execute(
+        "SHOW COLUMNS FROM users LIKE 'required_margin'"
+      );
+      if (userReqCol.length === 0) {
+        await pool.execute(
+          'ALTER TABLE users ADD COLUMN required_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000'
+        );
+      }
+      const [txnRouteCol] = await pool.execute(
+        "SHOW COLUMNS FROM transactions LIKE 'routing_decision'"
+      );
+      if (txnRouteCol.length === 0) {
+        await pool.execute(
+          'ALTER TABLE transactions ADD COLUMN routing_decision TEXT NULL'
+        );
+      }
+    } catch (err) {
+      console.warn('[VendorMargin] ALTER users/transactions warning:', err.message);
+    }
 
     try {
       const [vomColRows] = await pool.execute(
@@ -138,6 +172,28 @@ async function setBlockBelowSpreadSetting(enabled) {
   return enabled;
 }
 
+async function getAutoSwitchHighestMarginSetting(executor = pool) {
+  await ensureVendorMarginProtectionSchema();
+  const [rows] = await executor.execute(
+    "SELECT setting_value FROM system_settings WHERE setting_key = 'auto_switch_highest_margin' LIMIT 1"
+  );
+  if (rows.length === 0) return true;
+  const val = String(rows[0].setting_value || '').trim().toLowerCase();
+  return val !== '0' && val !== 'false';
+}
+
+async function setAutoSwitchHighestMarginSetting(enabled) {
+  await ensureVendorMarginProtectionSchema();
+  const nextVal = enabled ? '1' : '0';
+  await pool.execute(
+    `INSERT INTO system_settings (setting_key, setting_value)
+     VALUES ('auto_switch_highest_margin', ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+    [nextVal]
+  );
+  return enabled;
+}
+
 async function getUnacknowledgedMarginDropCount(executor = pool) {
   await ensureVendorMarginProtectionSchema();
   const [rows] = await executor.execute(
@@ -164,10 +220,10 @@ async function syncLiveStockFromVendorMargins({ operatorCode, circle = 'ALL' }) 
     circle: rawCircle,
     amount: 1,
   });
+  if (candidates.length === 0) return;
   const bestMargin = Number(
-    parseFloatMargin(candidates[0]?.vendor_margin || 0).toFixed(4)
+    parseFloatMargin(candidates[0]?.vendor_margin ?? 0).toFixed(4)
   );
-  if (bestMargin <= 0) return;
 
   if (circleUpper === 'ALL') {
     await pool.execute(
@@ -555,14 +611,228 @@ async function getHighestMarginHealthyVendors({
   };
 }
 
+/**
+ * Resolve effective user required_margin (API parameter override > per-operator > user default 0).
+ */
+async function getEffectiveUserRequiredMargin({
+  userId,
+  operatorCode,
+  overrideMinMargin = null,
+  executor = pool,
+}) {
+  await ensureVendorMarginProtectionSchema();
+
+  if (
+    overrideMinMargin !== undefined &&
+    overrideMinMargin !== null &&
+    String(overrideMinMargin).trim() !== ''
+  ) {
+    const parsedOverride = Number.parseFloat(overrideMinMargin);
+    if (!Number.isFinite(parsedOverride) || parsedOverride < 0 || parsedOverride > 100) {
+      throw new Error('min_margin / req_margin must be a valid number between 0 and 100');
+    }
+    return {
+      effectiveRequiredMargin: Number(parsedOverride.toFixed(4)),
+      source: 'REQUEST_PARAM',
+    };
+  }
+
+  const uid = Number(userId);
+  const op = normalizeOperator(operatorCode);
+  if (Number.isInteger(uid) && uid > 0 && op) {
+    const [opRows] = await executor.execute(
+      `SELECT required_margin
+       FROM user_operator_required_margins
+       WHERE user_id = ? AND UPPER(TRIM(operator_code)) = ?
+       LIMIT 1`,
+      [uid, op]
+    );
+    if (opRows.length > 0) {
+      return {
+        effectiveRequiredMargin: Number(parseFloatMargin(opRows[0].required_margin).toFixed(4)),
+        source: 'OPERATOR_SETTING',
+      };
+    }
+  }
+
+  if (Number.isInteger(uid) && uid > 0) {
+    const [uRows] = await executor.execute(
+      'SELECT required_margin FROM users WHERE id = ? LIMIT 1',
+      [uid]
+    );
+    if (uRows.length > 0) {
+      return {
+        effectiveRequiredMargin: Number(parseFloatMargin(uRows[0].required_margin).toFixed(4)),
+        source: 'USER_DEFAULT',
+      };
+    }
+  }
+
+  return { effectiveRequiredMargin: 0, source: 'DEFAULT' };
+}
+
+const STANDARD_OPERATORS = [
+  'JIO',
+  'AIRTEL',
+  'VI',
+  'BSNL',
+  'TATASKY',
+  'DISHTV',
+  'D2H',
+  'AIRTEL_DTH',
+  'SUN_DIRECT',
+];
+
+/**
+ * Fetch user's required margin settings + live user_margin (NEVER exposes raw vendor_margin).
+ */
+async function getUserRequiredMarginProfile(userId) {
+  await ensureVendorMarginProtectionSchema();
+  await ensureOperatorStocksSetup();
+
+  const uid = Number(userId);
+  const [[userRows], [opReqRows], [stockRows], [liveMarginRows]] = await Promise.all([
+    pool.execute('SELECT required_margin FROM users WHERE id = ? LIMIT 1', [uid]),
+    pool.execute(
+      `SELECT operator_code, required_margin, updated_at
+       FROM user_operator_required_margins
+       WHERE user_id = ?`,
+      [uid]
+    ),
+    pool.execute(
+      `SELECT UPPER(TRIM(operator)) AS operator_code,
+              MAX(margin_percent) AS max_raw_margin
+       FROM operator_stocks
+       WHERE status = 'ACTIVE'
+       GROUP BY UPPER(TRIM(operator))`
+    ),
+    pool.execute(
+      `SELECT UPPER(TRIM(vom.operator_code)) AS operator_code,
+              MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)) AS max_raw_margin
+       FROM vendors v
+       JOIN vendor_operator_margins vom ON vom.vendor_id = v.id
+       LEFT JOIN vendor_live_margins vlm
+         ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = UPPER(TRIM(vom.operator_code))
+       WHERE v.is_active = 1
+         AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
+         AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
+       GROUP BY UPPER(TRIM(vom.operator_code))`
+    ),
+  ]);
+
+  const defaultRequiredMargin = Number(
+    parseFloatMargin(userRows[0]?.required_margin || 0).toFixed(4)
+  );
+  const savedByOp = new Map(
+    opReqRows.map((r) => [normalizeOperator(r.operator_code), r])
+  );
+  const liveRawByOp = new Map();
+  for (const r of stockRows) {
+    const op = normalizeOperator(r.operator_code);
+    liveRawByOp.set(op, parseFloatMargin(r.max_raw_margin));
+  }
+  for (const r of liveMarginRows) {
+    const op = normalizeOperator(r.operator_code);
+    const val = parseFloatMargin(r.max_raw_margin);
+    if (!liveRawByOp.has(op) || val > liveRawByOp.get(op)) {
+      liveRawByOp.set(op, val);
+    }
+  }
+
+  const allOps = Array.from(
+    new Set([...STANDARD_OPERATORS, ...savedByOp.keys(), ...liveRawByOp.keys()])
+  );
+
+  const operators = allOps.map((op) => {
+    const saved = savedByOp.get(op);
+    const rawBest = liveRawByOp.get(op) || 0;
+    const userMargin = calculateUserMargin(rawBest);
+    return {
+      operator_code: op,
+      required_margin: saved
+        ? Number(parseFloatMargin(saved.required_margin).toFixed(4))
+        : null,
+      effective_required_margin: saved
+        ? Number(parseFloatMargin(saved.required_margin).toFixed(4))
+        : defaultRequiredMargin,
+      live_user_margin: userMargin,
+      updated_at: saved?.updated_at || null,
+    };
+  });
+
+  return {
+    default_required_margin: defaultRequiredMargin,
+    operators,
+  };
+}
+
+async function updateUserRequiredMarginProfile({
+  userId,
+  defaultRequiredMargin,
+  operators = [],
+}) {
+  await ensureVendorMarginProtectionSchema();
+  const uid = Number(userId);
+
+  if (
+    defaultRequiredMargin !== undefined &&
+    defaultRequiredMargin !== null &&
+    String(defaultRequiredMargin).trim() !== ''
+  ) {
+    const parsedDef = Number.parseFloat(defaultRequiredMargin);
+    if (!Number.isFinite(parsedDef) || parsedDef < 0 || parsedDef > 100) {
+      throw new Error('default_required_margin must be between 0 and 100');
+    }
+    await pool.execute('UPDATE users SET required_margin = ? WHERE id = ?', [
+      Number(parsedDef.toFixed(4)),
+      uid,
+    ]);
+  }
+
+  if (Array.isArray(operators)) {
+    for (const item of operators) {
+      const op = normalizeOperator(item?.operator_code);
+      if (!op) continue;
+      if (
+        item.required_margin === null ||
+        item.required_margin === undefined ||
+        String(item.required_margin).trim() === ''
+      ) {
+        await pool.execute(
+          'DELETE FROM user_operator_required_margins WHERE user_id = ? AND operator_code = ?',
+          [uid, op]
+        );
+        continue;
+      }
+      const parsedOp = Number.parseFloat(item.required_margin);
+      if (!Number.isFinite(parsedOp) || parsedOp < 0 || parsedOp > 100) {
+        throw new Error(`required_margin for ${op} must be between 0 and 100`);
+      }
+      await pool.execute(
+        `INSERT INTO user_operator_required_margins (user_id, operator_code, required_margin)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE required_margin = VALUES(required_margin)`,
+        [uid, op, Number(parsedOp.toFixed(4))]
+      );
+    }
+  }
+
+  return getUserRequiredMarginProfile(uid);
+}
+
 module.exports = {
   getVendorEffectiveBalance,
   ensureVendorMarginProtectionSchema,
   getBlockBelowSpreadSetting,
   setBlockBelowSpreadSetting,
+  getAutoSwitchHighestMarginSetting,
+  setAutoSwitchHighestMarginSetting,
   getUnacknowledgedMarginDropCount,
   syncLiveStockFromVendorMargins,
   updateVendorLiveMargin,
   syncVendorMarginsFromApi,
   getHighestMarginHealthyVendors,
+  getEffectiveUserRequiredMargin,
+  getUserRequiredMarginProfile,
+  updateUserRequiredMarginProfile,
 };

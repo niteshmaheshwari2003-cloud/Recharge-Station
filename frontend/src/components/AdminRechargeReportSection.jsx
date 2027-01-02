@@ -696,6 +696,7 @@ export default function AdminRechargeReportSection({
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Number</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Operator</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600">Vendor</th>
+                  <th className="px-3 py-3 text-left font-semibold text-slate-600">Routing / Margin</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">Amt</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">User Comm</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600">Vendor Comm</th>
@@ -782,6 +783,22 @@ export default function AdminRechargeReportSection({
                             </span>
                           )}
                         </button>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div
+                          title={txn.routing_decision || ''}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-700"
+                        >
+                          <span>
+                            V:{Number.parseFloat(txn.vendor_margin ?? txn.vendor_margin_percent ?? 0).toFixed(2)}%
+                          </span>
+                          <span className="text-slate-400">|</span>
+                          <span className="text-amber-700">Sp:1%</span>
+                          <span className="text-slate-400">|</span>
+                          <span className="font-bold text-emerald-700">
+                            U:{Number.parseFloat(txn.user_margin ?? txn.retailer_comm_percent ?? 0).toFixed(2)}%
+                          </span>
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-semibold text-slate-900 whitespace-nowrap">
                         {formatINR(txn.amount)}

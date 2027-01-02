@@ -1,5 +1,8 @@
 const pool = require('../config/db');
-const { getHighestMarginHealthyVendors } = require('./vendorMarginService');
+const {
+  getHighestMarginHealthyVendors,
+  getAutoSwitchHighestMarginSetting,
+} = require('./vendorMarginService');
 
 const DEFAULT_OPERATORS = ['JIO', 'AIRTEL', 'VI', 'BSNL'];
 let routingRulesEnsurePromise = null;
@@ -547,7 +550,8 @@ async function buildRoutingPlan({
     };
   }
 
-  // AUTO / BEST_MARGIN pre-hit switching: rank active, healthy, sufficiently funded vendors by HIGHEST live vendor_margin DESC
+  // AUTO / Highest-Margin pre-hit switching: rank active, healthy, funded vendors by HIGHEST live vendor_margin DESC when enabled
+  const autoSwitchHighest = await getAutoSwitchHighestMarginSetting(dbExec);
   const bestMarginResult = await getHighestMarginHealthyVendors({
     operator: op,
     circle: cir,
@@ -556,25 +560,37 @@ async function buildRoutingPlan({
     executor: dbExec,
   });
 
-  if (preferred_vendor_id) {
-    const preferredMatch = bestMarginResult.candidates.find(
-      (c) => Number(c.id) === Number(preferred_vendor_id)
-    );
-    if (preferredMatch && !seenVendorIds.has(Number(preferredMatch.id))) {
-      seenVendorIds.add(Number(preferredMatch.id));
-      candidates.push(preferredMatch);
+  if (autoSwitchHighest) {
+    if (preferred_vendor_id) {
+      const preferredMatch = bestMarginResult.candidates.find(
+        (c) => Number(c.id) === Number(preferred_vendor_id)
+      );
+      if (preferredMatch && !seenVendorIds.has(Number(preferredMatch.id))) {
+        seenVendorIds.add(Number(preferredMatch.id));
+        candidates.push(preferredMatch);
+      }
     }
-  }
 
-  for (const row of bestMarginResult.candidates) {
-    if (!seenVendorIds.has(Number(row.id)) && !blockedIds.has(Number(row.id))) {
-      seenVendorIds.add(Number(row.id));
-      candidates.push(row);
+    for (const row of bestMarginResult.candidates) {
+      if (!seenVendorIds.has(Number(row.id)) && !blockedIds.has(Number(row.id))) {
+        seenVendorIds.add(Number(row.id));
+        candidates.push(row);
+      }
     }
-  }
 
-  // Append any explicitly configured backup routes that may not have been added yet (if funded check passed or no funded options)
-  if (!bestMarginResult.insufficientBalance) {
+    // Append any explicitly configured backup routes that may not have been added yet
+    if (!bestMarginResult.insufficientBalance) {
+      if (primaryVendorId) {
+        await tryPushVendorById(primaryVendorId, false);
+      }
+      for (const br of backupRows) {
+        await tryPushVendorById(br.vendor_id, false);
+      }
+      if (backupVendorId) {
+        await tryPushVendorById(backupVendorId, false);
+      }
+    }
+  } else {
     if (primaryVendorId) {
       await tryPushVendorById(primaryVendorId, false);
     }
@@ -584,10 +600,17 @@ async function buildRoutingPlan({
     if (backupVendorId) {
       await tryPushVendorById(backupVendorId, false);
     }
+    for (const row of bestMarginResult.candidates) {
+      if (!seenVendorIds.has(Number(row.id)) && !blockedIds.has(Number(row.id))) {
+        seenVendorIds.add(Number(row.id));
+        candidates.push(row);
+      }
+    }
   }
 
   return {
     routingMode: 'AUTO',
+    autoSwitchHighestMargin: autoSwitchHighest,
     forcedCallbackPending: false,
     blocked: false,
     insufficientVendorBalance: Boolean(bestMarginResult.insufficientBalance && candidates.length === 0),

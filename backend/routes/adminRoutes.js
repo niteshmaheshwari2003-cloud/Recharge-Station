@@ -1638,6 +1638,7 @@ async function handleAdminListTransactions(req, res) {
               t.op_txn_id, t.user_req_id, t.client_txn_id, t.status_check_count, t.last_status_check_at, t.manual_review_required,
               t.resend_count, t.resend_time, t.resend_by,
               t.updated_by, t.created_at, t.updated_at,
+              t.vendor_margin, t.user_margin, t.commission_amt, t.charged_amt, t.routing_decision,
               t.vendor_margin_percent, t.vendor_margin_amount,
               t.retailer_comm_percent, t.retailer_comm_amount, t.net_profit_amount,
               t.user_comm, t.vendor_comm, t.net_debit, t.admin_profit,
@@ -1669,6 +1670,12 @@ async function handleAdminListTransactions(req, res) {
         const netDebit = Number(
           row.net_debit ?? (row.status === 'FAILED' ? 0 : Math.max(0, amt - userComm))
         );
+        const vendorMarginPct = Number(
+          Number.parseFloat(row.vendor_margin ?? row.vendor_margin_percent ?? 0).toFixed(4)
+        );
+        const userMarginPct = Number(
+          Number.parseFloat(row.user_margin ?? row.retailer_comm_percent ?? 0).toFixed(4)
+        );
         return {
           ...row,
           client_txn_id: row.client_txn_id || row.user_req_id || null,
@@ -1677,9 +1684,13 @@ async function handleAdminListTransactions(req, res) {
           vendor_comm: vendorComm,
           net_debit: netDebit,
           admin_profit: profit,
-          vendor_margin_percent: Number(row.vendor_margin_percent || 0),
+          vendor_margin: vendorMarginPct,
+          user_margin: userMarginPct,
+          spread_percent: 1.0,
+          routing_decision: row.routing_decision || null,
+          vendor_margin_percent: vendorMarginPct,
           vendor_margin_amount: Number(row.vendor_margin_amount || vendorComm),
-          retailer_comm_percent: Number(row.retailer_comm_percent || 0),
+          retailer_comm_percent: userMarginPct,
           retailer_comm_amount: Number(row.retailer_comm_amount || userComm),
           net_profit_amount: Number(row.net_profit_amount || profit),
           resend_count: Number(row.resend_count || 0),

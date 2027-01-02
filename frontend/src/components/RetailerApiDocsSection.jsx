@@ -14,20 +14,39 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
     whitelisted_ips: '',
     callback_url: '',
     is_api_enabled: false,
+    required_margin: 0,
     last_used_at: null,
   });
+  const [reqMarginsLoading, setReqMarginsLoading] = useState(true);
+  const [reqMarginsSaving, setReqMarginsSaving] = useState(false);
+  const [defaultRequiredMargin, setDefaultRequiredMargin] = useState('0');
+  const [operatorReqRows, setOperatorReqRows] = useState([]);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
+    setReqMarginsLoading(true);
     try {
-      const { data } = await client.get('/retailer/api-settings');
-      if (data.settings) {
-        setSettings(data.settings);
+      const [apiRes, rmRes] = await Promise.all([
+        client.get('/retailer/api-settings'),
+        client.get('/retailer/required-margins').catch(() => ({ data: {} })),
+      ]);
+      if (apiRes.data?.settings) {
+        setSettings(apiRes.data.settings);
+      }
+      if (rmRes.data) {
+        setDefaultRequiredMargin(String(rmRes.data.default_required_margin ?? 0));
+        setOperatorReqRows(
+          (rmRes.data.operators || []).map((o) => ({
+            ...o,
+            draft: o.required_margin !== null && o.required_margin !== undefined ? String(o.required_margin) : '',
+          }))
+        );
       }
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to load API settings') });
     } finally {
       setLoading(false);
+      setReqMarginsLoading(false);
     }
   }, [onBanner]);
 
@@ -43,6 +62,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
       const { data } = await client.put('/retailer/api-settings', {
         whitelisted_ips: settings.whitelisted_ips,
         callback_url: settings.callback_url,
+        required_margin: Number.parseFloat(defaultRequiredMargin || 0) || 0,
       });
       setSettings(data.settings);
       onBanner?.({ type: 'success', text: data.message || 'Developer API settings saved.' });
@@ -50,6 +70,40 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to save API settings') });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSaveRequiredMargins(e) {
+    e.preventDefault();
+    setReqMarginsSaving(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.put('/retailer/required-margins', {
+        default_required_margin:
+          defaultRequiredMargin.trim() === '' ? 0 : Number.parseFloat(defaultRequiredMargin),
+        operators: operatorReqRows.map((o) => ({
+          operator_code: o.operator_code,
+          required_margin: o.draft.trim() === '' ? null : Number.parseFloat(o.draft),
+        })),
+      });
+      setDefaultRequiredMargin(String(data.default_required_margin ?? 0));
+      setOperatorReqRows(
+        (data.operators || []).map((o) => ({
+          ...o,
+          draft:
+            o.required_margin !== null && o.required_margin !== undefined
+              ? String(o.required_margin)
+              : '',
+        }))
+      );
+      onBanner?.({ type: 'success', text: data.message || 'Required margin rules saved.' });
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to save required margin rules'),
+      });
+    } finally {
+      setReqMarginsSaving(false);
     }
   }
 
@@ -125,6 +179,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
     "operator": "JIO",
     "circle": "MP & CG",
     "amount": 199,
+    "min_margin": 1.0,
     "client_req_id": "ORD-2026-0001"
   }'`;
 
@@ -441,6 +496,116 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
               </div>
             </form>
           </>
+        )}
+      </div>
+
+      {/* Required Margin Settings (Per-Operator & Default Guard) */}
+      <div className="rounded-xl bg-white p-6 border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Required Margin Guard (Per-Operator &amp; API Override)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Set the minimum margin (%) you require. If available live margin is below your
+              required margin, the recharge is rejected without deducting your wallet. You can also
+              pass <code className="font-mono">min_margin</code> or{' '}
+              <code className="font-mono">req_margin</code> per API request to override.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-600">Default Required (%):</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={defaultRequiredMargin}
+              onChange={(e) => setDefaultRequiredMargin(e.target.value)}
+              className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-mono focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {reqMarginsLoading ? (
+          <div className="py-6 text-center text-xs text-slate-500">Loading margin preferences...</div>
+        ) : (
+          <form onSubmit={handleSaveRequiredMargins} className="space-y-3">
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-3 py-2.5 text-left font-semibold text-slate-600">Operator</th>
+                    <th className="px-3 py-2.5 text-right font-semibold text-slate-600">
+                      Current Your Margin (%)
+                    </th>
+                    <th className="px-3 py-2.5 text-left font-semibold text-slate-600">
+                      Required Margin Override (%)
+                    </th>
+                    <th className="px-3 py-2.5 text-left font-semibold text-slate-600">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {operatorReqRows.map((row) => {
+                    const effectiveReq =
+                      row.draft.trim() !== ''
+                        ? Number.parseFloat(row.draft) || 0
+                        : Number.parseFloat(defaultRequiredMargin || 0) || 0;
+                    const liveMargin = Number.parseFloat(row.live_user_margin || 0);
+                    const passes = liveMargin >= effectiveReq;
+                    return (
+                      <tr key={row.operator_code} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-bold text-slate-900">{row.operator_code}</td>
+                        <td className="px-3 py-2 text-right font-mono font-bold text-indigo-700">
+                          {liveMargin.toFixed(2)}%
+                        </td>
+                        <td className="px-3 py-2">
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.01"
+                            placeholder={`Default (${Number.parseFloat(defaultRequiredMargin || 0).toFixed(2)}%)`}
+                            value={row.draft}
+                            onChange={(e) =>
+                              setOperatorReqRows((prev) =>
+                                prev.map((item) =>
+                                  item.operator_code === row.operator_code
+                                    ? { ...item, draft: e.target.value }
+                                    : item
+                                )
+                              )
+                            }
+                            className="w-40 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                          />
+                        </td>
+                        <td className="px-3 py-2">
+                          {passes ? (
+                            <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Allowed ({liveMargin.toFixed(2)}% ≥ {effectiveReq.toFixed(2)}%)
+                            </span>
+                          ) : (
+                            <span className="inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              Blocked Below Req ({liveMargin.toFixed(2)}% &lt; {effectiveReq.toFixed(2)}%)
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={reqMarginsSaving}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {reqMarginsSaving ? 'Saving Required Margins...' : 'Save Required Margins'}
+              </button>
+            </div>
+          </form>
         )}
       </div>
 

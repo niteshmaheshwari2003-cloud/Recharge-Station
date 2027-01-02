@@ -47,6 +47,9 @@ export default function PartnerNewRechargeSection({
 
   const [walletBalance, setWalletBalance] = useState(() => Number(user?.wallet_balance ?? 0));
   const [marginsMap, setMarginsMap] = useState({});
+  const [requiredMarginsMap, setRequiredMarginsMap] = useState({});
+  const [defaultRequiredMargin, setDefaultRequiredMargin] = useState(0);
+  const [minMarginOverride, setMinMarginOverride] = useState('');
   const [matchedStock, setMatchedStock] = useState(null);
   const [stockLoading, setStockLoading] = useState(false);
   const [recentTxns, setRecentTxns] = useState(transactions.slice(0, 10));
@@ -58,9 +61,10 @@ export default function PartnerNewRechargeSection({
 
   const loadWalletAndMargins = useCallback(async () => {
     try {
-      const [walletRes, marginRes] = await Promise.all([
+      const [walletRes, marginRes, reqRes] = await Promise.all([
         client.get('/retailer/wallet-summary'),
         client.get('/margins'),
+        client.get('/retailer/required-margins').catch(() => ({ data: {} })),
       ]);
       if (walletRes.data?.wallet_balance !== undefined) {
         setWalletBalance(Number(walletRes.data.wallet_balance || 0));
@@ -72,6 +76,18 @@ export default function PartnerNewRechargeSection({
         }
       }
       setMarginsMap(nextMap);
+      if (reqRes.data?.default_required_margin !== undefined) {
+        setDefaultRequiredMargin(Number.parseFloat(reqRes.data.default_required_margin) || 0);
+      }
+      if (Array.isArray(reqRes.data?.operators)) {
+        const reqMap = {};
+        for (const item of reqRes.data.operators) {
+          reqMap[String(item.operator_code || '').toUpperCase()] = Number.parseFloat(
+            item.effective_required_margin ?? 0
+          );
+        }
+        setRequiredMarginsMap(reqMap);
+      }
     } catch {
       // Keep cached fallback values
     }
@@ -196,6 +212,23 @@ export default function PartnerNewRechargeSection({
     [numericAmount, estimatedCommission]
   );
 
+  const savedRequiredMargin = useMemo(() => {
+    const upperOp = String(operator || '').toUpperCase();
+    if (requiredMarginsMap[upperOp] !== undefined) {
+      return Number(requiredMarginsMap[upperOp]);
+    }
+    return Number(defaultRequiredMargin || 0);
+  }, [operator, requiredMarginsMap, defaultRequiredMargin]);
+
+  const effectiveRequiredMargin = useMemo(() => {
+    if (minMarginOverride.trim() !== '') {
+      const parsed = Number.parseFloat(minMarginOverride);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    }
+    return savedRequiredMargin;
+  }, [minMarginOverride, savedRequiredMargin]);
+
+  const belowRequiredMargin = marginPercent < effectiveRequiredMargin;
   const insufficientBalance = numericAmount > 0 && estimatedNetDebit > walletBalance;
 
   async function handleSubmit(e) {
@@ -240,13 +273,17 @@ export default function PartnerNewRechargeSection({
     setSubmitting(true);
     onBanner?.({ type: '', text: '' });
     try {
-      const { data } = await client.post('/recharge', {
+      const payload = {
         service_type: serviceType,
         mobile: mobile.trim(),
         operator,
         circle: serviceType === 'DTH' ? 'ALL' : circle,
         amount: numericAmount,
-      });
+      };
+      if (minMarginOverride.trim() !== '') {
+        payload.min_margin = Number.parseFloat(minMarginOverride);
+      }
+      const { data } = await client.post('/recharge', payload);
 
       if (data.closing_balance !== undefined) {
         setWalletBalance(Number(data.closing_balance));
@@ -486,6 +523,32 @@ export default function PartnerNewRechargeSection({
                   Insufficient wallet balance ({formatINR(walletBalance)})
                 </span>
               )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+              <div>
+                <span className="font-semibold text-slate-700">Min Required Margin (%):</span>{' '}
+                <span className="text-slate-500">
+                  (Saved: {savedRequiredMargin.toFixed(2)}% — reject without debit if live margin is lower)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  placeholder={savedRequiredMargin.toFixed(2)}
+                  value={minMarginOverride}
+                  onChange={(e) => setMinMarginOverride(e.target.value)}
+                  className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-mono focus:border-blue-600 focus:outline-none"
+                />
+                {belowRequiredMargin && (
+                  <span className="font-bold text-rose-600">
+                    Available {marginPercent.toFixed(2)}% &lt; Req {effectiveRequiredMargin.toFixed(2)}%
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

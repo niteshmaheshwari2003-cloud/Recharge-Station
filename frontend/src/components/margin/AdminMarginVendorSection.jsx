@@ -13,7 +13,7 @@ export default function AdminMarginVendorSection({ onBanner }) {
   const [rows, setRows] = useState([]);
   const [drafts, setDrafts] = useState({});
   const [logs, setLogs] = useState([]);
-  const [blockBelowSpread, setBlockBelowSpread] = useState(false);
+  const [autoSwitchHighestMargin, setAutoSwitchHighestMargin] = useState(true);
   const [unackDropCount, setUnackDropCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState('');
@@ -28,7 +28,11 @@ export default function AdminMarginVendorSection({ onBanner }) {
         ]);
         const list = marginsRes.data.vendor_margins || [];
         setRows(list);
-        setBlockBelowSpread(Boolean(marginsRes.data.admin_block_below_spread));
+        setAutoSwitchHighestMargin(
+          marginsRes.data.auto_switch_highest_margin !== undefined
+            ? Boolean(marginsRes.data.auto_switch_highest_margin)
+            : true
+        );
         setUnackDropCount(
           Number(
             logsRes.data.unacknowledged_drop_count ??
@@ -153,23 +157,23 @@ export default function AdminMarginVendorSection({ onBanner }) {
     }
   }
 
-  async function handleToggleSpreadProtection() {
-    setBusyKey('spread-toggle');
+  async function handleToggleAutoSwitchHighest() {
+    setBusyKey('auto-switch-toggle');
     try {
-      const { data } = await client.put('/admin/margin-protection', {
-        admin_block_below_spread: !blockBelowSpread,
+      const { data } = await client.put('/admin/routing-auto-switch', {
+        auto_switch_highest_margin: !autoSwitchHighestMargin,
       });
-      setBlockBelowSpread(Boolean(data.admin_block_below_spread));
+      setAutoSwitchHighestMargin(Boolean(data.auto_switch_highest_margin));
       onBanner?.({
         type: 'success',
-        text: data.admin_block_below_spread
-          ? 'Spread protection ENABLED: recharges below 1.0% vendor margin will be blocked.'
-          : 'Spread protection set to Safe Mode: recharges below 1.0% proceed with 0% user margin.',
+        text: data.auto_switch_highest_margin
+          ? 'Highest-Margin Auto-Switch ENABLED: recharges route to the active healthy vendor with highest vendor_margin.'
+          : 'Highest-Margin Auto-Switch DISABLED: recharges follow operator priority order.',
       });
     } catch (err) {
       onBanner?.({
         type: 'error',
-        text: getApiErrorMessage(err, 'Failed to update spread protection setting'),
+        text: getApiErrorMessage(err, 'Failed to update auto-switch highest margin setting'),
       });
     } finally {
       setBusyKey('');
@@ -212,24 +216,25 @@ export default function AdminMarginVendorSection({ onBanner }) {
               )}
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Highest-margin active healthy vendor with sufficient balance is automatically selected per recharge. User Margin is strictly MAX(0, Vendor Margin - 1.0%).
+              Flat 1.0% spread (`user_margin = MAX(0, vendor_margin - 1.0)`). Low-margin operators
+              (e.g. 0.50% → 0% user margin) stay active unless rejected by a user&apos;s Required Margin.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={busyKey === 'spread-toggle'}
-              onClick={handleToggleSpreadProtection}
+              disabled={busyKey === 'auto-switch-toggle'}
+              onClick={handleToggleAutoSwitchHighest}
               className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
-                blockBelowSpread
-                  ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                autoSwitchHighestMargin
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                   : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {blockBelowSpread
-                ? 'Block < 1% Spread: ON'
-                : 'Block < 1% Spread: OFF (User 0%)'}
+              {autoSwitchHighestMargin
+                ? 'Auto-Switch Highest Margin: ON'
+                : 'Auto-Switch Highest Margin: OFF'}
             </button>
             <button
               type="button"
