@@ -1421,6 +1421,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">API Key</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">KYC Status</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">GST Mode</th>
                     <th className="px-4 py-3 text-center font-semibold text-slate-600">New Recharge</th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">
                       Wallet Balance
@@ -1507,6 +1508,24 @@ export default function AdminDashboard() {
                         >
                           {kycLabel}
                         </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {(() => {
+                          const gm = String(u.gst_mode || 'P2P').toUpperCase();
+                          const gmClass =
+                            gm === 'P2A'
+                              ? 'border-sky-200 bg-sky-50 text-sky-700'
+                              : gm === 'WITHOUT_GST'
+                              ? 'border-slate-200 bg-slate-100 text-slate-700'
+                              : 'border-indigo-200 bg-indigo-50 text-indigo-700';
+                          return (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${gmClass}`}
+                            >
+                              {gm}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <button

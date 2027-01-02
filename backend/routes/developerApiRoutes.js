@@ -484,6 +484,12 @@ router.post('/retailer/api-settings/regenerate', verifyToken, requireKycApproved
 });
 
 router.put('/retailer/api-settings', verifyToken, requireKycApproved, async (req, res) => {
+  if (req.body?.gst_mode !== undefined && req.user?.role !== 'ADMIN') {
+    return res.status(403).json({
+      status: 'FORBIDDEN',
+      message: 'GST Mode is managed strictly by Admin and cannot be modified by users.',
+    });
+  }
   const whitelistedIps =
     typeof req.body?.whitelisted_ips === 'string'
       ? req.body.whitelisted_ips

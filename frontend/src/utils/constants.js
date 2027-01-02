@@ -58,3 +58,9 @@ export const GST_TYPE_OPTIONS = [
   { value: 'Unregistered', label: 'Unregistered' },
   { value: 'Composite', label: 'Composite' },
 ];
+
+export const GST_MODE_OPTIONS = [
+  { value: 'P2P', label: 'P2P (Principal to Principal)' },
+  { value: 'P2A', label: 'P2A (Principal to Agent)' },
+  { value: 'WITHOUT_GST', label: 'WITHOUT_GST' },
+];

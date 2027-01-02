@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import client, { API_BASE_URL } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { formatDateTime, getApiErrorMessage } from '../utils/formatters';
 
 export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner }) {
+  const { user } = useAuth();
+  const userGstMode = String(user?.gst_mode || 'P2P').toUpperCase();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
@@ -340,7 +343,11 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
               integrations.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800">
+              <span>GST Mode: {userGstMode}</span>
+              <span className="font-normal text-indigo-600">— Managed by Admin</span>
+            </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border ${
                 settings.is_api_enabled

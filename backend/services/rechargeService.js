@@ -324,26 +324,31 @@ async function executeRechargeRequest({
       );
     }
 
-    const [userRows] = await conn.execute('SELECT wallet_balance FROM users WHERE id = ?', [userId]);
+    const [userRows] = await conn.execute(
+      'SELECT wallet_balance, gst_mode FROM users WHERE id = ?',
+      [userId]
+    );
     const closingBalance = Number(Number.parseFloat(userRows[0].wallet_balance || 0).toFixed(4));
     const openingBalance = Number((closingBalance + chargedAmt).toFixed(4));
+    const lockedUserGstMode = String(userRows[0].gst_mode || 'P2P').trim().toUpperCase() || 'P2P';
 
     await conn.execute(
       `INSERT INTO transactions (
-         txn_id, user_id, mobile, operator, circle, amount,
+         txn_id, user_id, mobile, operator, circle, gst_mode, amount,
          vendor_margin, user_margin, commission_amt, charged_amt,
          vendor_margin_percent, vendor_margin_amount,
          retailer_comm_percent, retailer_comm_amount, net_profit_amount,
          user_comm, vendor_comm, net_debit, admin_profit,
          stock_id, routing_decision, status, req_time, our_txn_id, user_req_id, client_txn_id
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
       [
         txnId,
         userId,
         cleanMobile,
         operatorCode,
         cleanCircle,
+        lockedUserGstMode,
         cleanAmount,
         vendorMargin,
         userMargin,

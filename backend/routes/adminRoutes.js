@@ -21,6 +21,7 @@ const { emitToRoom, emitAdminNavCounts } = require('../services/socketService');
 const { getUnacknowledgedMarginDropCount } = require('../services/vendorMarginService');
 const {
   ensureUserConfigSchema,
+  normalizeUserGstMode,
   normalizeUserRole,
   formatAdminUserRecord,
 } = require('../services/userConfigService');
@@ -89,7 +90,7 @@ router.use((req, res, next) => {
 
 const ADMIN_USER_SELECT_SQL = `
   SELECT u.id, u.name, u.email, u.phone, u.username,
-         u.company_name, u.firm_name, u.gst_number, u.gst_type_id,
+         u.company_name, u.firm_name, u.gst_number, u.gst_type_id, u.gst_mode,
          u.state_id, u.address, u.pincode,
          u.role, u.role_id, r.name AS role_name,
          u.package_id, pkg.name AS package_name, u.package_plan,
@@ -172,6 +173,13 @@ router.post('/users', async (req, res) => {
     typeof body.gst_type_id === 'string' && body.gst_type_id.trim() !== ''
       ? body.gst_type_id.trim().slice(0, 32)
       : 'ALL';
+  const gstMode = normalizeUserGstMode(body.gst_mode, 'P2P');
+  if (!gstMode) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'gst_mode must be P2P, P2A, or WITHOUT_GST.',
+    });
+  }
   const stateId =
     typeof body.state_id === 'string' ? body.state_id.trim().slice(0, 64) || null : null;
   const address =
@@ -308,13 +316,13 @@ router.post('/users', async (req, res) => {
 
     const [insertResult] = await pool.execute(
       `INSERT INTO users (
-         name, email, phone, username, company_name, firm_name, gst_number, gst_type_id,
+         name, email, phone, username, company_name, firm_name, gst_number, gst_type_id, gst_mode,
          state_id, address, pincode, password_hash, role, role_id, package_id, package_plan,
          is_active, status, is_locked, is_status_check, is_logout, can_use_new_recharge, assigned_vendor_id, vendor_id,
          block_amount, block_amt, credit_limit, kyc_status, wallet_balance, api_key,
          h_key, h_pass, recharge_callback_url, complaint_callback_url
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
       [
         name,
         email,
@@ -324,6 +332,7 @@ router.post('/users', async (req, res) => {
         firmName,
         gstNumber,
         gstTypeId,
+        gstMode,
         stateId,
         address,
         pincode,
@@ -467,6 +476,17 @@ router.put('/users/:id', async (req, res) => {
       body.gst_type_id !== undefined
         ? String(body.gst_type_id || 'ALL').trim().slice(0, 32) || 'ALL'
         : cur.gst_type_id || 'ALL';
+    let gstMode = normalizeUserGstMode(cur.gst_mode, 'P2P') || 'P2P';
+    if (body.gst_mode !== undefined) {
+      const parsedGstMode = normalizeUserGstMode(body.gst_mode, null);
+      if (!parsedGstMode) {
+        return res.status(400).json({
+          status: 'ERROR',
+          message: 'gst_mode must be P2P, P2A, or WITHOUT_GST.',
+        });
+      }
+      gstMode = parsedGstMode;
+    }
     const stateId =
       body.state_id !== undefined
         ? String(body.state_id || '').trim().slice(0, 64) || null
@@ -648,7 +668,7 @@ router.put('/users/:id', async (req, res) => {
     await pool.execute(
       `UPDATE users
        SET name = ?, email = ?, phone = ?, username = ?,
-           company_name = ?, firm_name = ?, gst_number = ?, gst_type_id = ?,
+           company_name = ?, firm_name = ?, gst_number = ?, gst_type_id = ?, gst_mode = ?,
            state_id = ?, address = ?, pincode = ?, password_hash = ?,
            role = ?, role_id = ?, package_id = ?, package_plan = ?,
            block_amount = ?, block_amt = ?, credit_limit = ?,
@@ -666,6 +686,7 @@ router.put('/users/:id', async (req, res) => {
         firmName,
         gstNumber,
         gstTypeId,
+        gstMode,
         stateId,
         address,
         pincode,
@@ -844,6 +865,43 @@ router.post('/users/:id/reject-kyc', async (req, res) => {
     });
   } catch (err) {
     console.error('Reject user KYC error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.patch('/users/:id/gst-mode', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+  const parsedMode = normalizeUserGstMode(req.body?.gst_mode, null);
+  if (!parsedMode) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'gst_mode must be P2P, P2A, or WITHOUT_GST.',
+    });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const [result] = await pool.execute(
+      'UPDATE users SET gst_mode = ? WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+      [parsedMode, targetUserId]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+    const [rows] = await pool.execute(`${ADMIN_USER_SELECT_SQL} WHERE u.id = ? LIMIT 1`, [
+      targetUserId,
+    ]);
+    return res.status(200).json({
+      status: 'OK',
+      gst_mode: parsedMode,
+      user: rows.length > 0 ? formatAdminUserRecord(rows[0]) : null,
+      message: `Updated GST Mode to ${parsedMode}.`,
+    });
+  } catch (err) {
+    console.error('Update user GST mode error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });

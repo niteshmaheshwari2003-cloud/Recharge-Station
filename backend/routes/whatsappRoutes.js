@@ -264,6 +264,12 @@ router.get('/retailer/whatsapp/preferences', verifyToken, async (req, res) => {
 });
 
 router.put('/retailer/whatsapp/preferences', verifyToken, async (req, res) => {
+  if (req.body?.gst_mode !== undefined && req.user?.role !== 'ADMIN') {
+    return res.status(403).json({
+      status: 'FORBIDDEN',
+      message: 'GST Mode is managed strictly by Admin and cannot be modified by users.',
+    });
+  }
   try {
     const [rows] = await pool.execute(
       `SELECT whatsapp_number, whatsapp_alerts_enabled, low_balance_threshold

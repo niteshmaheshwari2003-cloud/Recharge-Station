@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import StatusBadge from './StatusBadge';
 import { formatDateTime, getApiErrorMessage } from '../utils/formatters';
 
 export default function RetailerWhatsAppSection({ onBanner }) {
+  const { user } = useAuth();
+  const userGstMode = String(user?.gst_mode || 'P2P').toUpperCase();
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [threshold, setThreshold] = useState('2000');
   const [alertsEnabled, setAlertsEnabled] = useState(true);
@@ -72,6 +75,10 @@ export default function RetailerWhatsAppSection({ onBanner }) {
             <p className="mt-1 text-xs text-slate-500">
               Link your WhatsApp number for automatic low-balance alerts and instant bot queries.
             </p>
+            <div className="mt-2.5 inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800">
+              <span>GST Mode: {userGstMode}</span>
+              <span className="text-indigo-500 font-normal">— Managed by Admin</span>
+            </div>
           </div>
           <StatusBadge status={alertsEnabled ? 'ENABLED' : 'DISABLED'} />
         </div>

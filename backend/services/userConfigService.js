@@ -17,6 +17,17 @@ function round2(value) {
   return Math.round(num * 100) / 100;
 }
 
+const VALID_GST_MODES = new Set(['P2P', 'P2A', 'WITHOUT_GST']);
+
+function normalizeUserGstMode(value, fallback = 'P2P') {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return fallback;
+  }
+  const upper = String(value).trim().toUpperCase().replace(/\s+/g, '_');
+  if (upper === 'NO_GST' || upper === 'WITHOUTGST') return 'WITHOUT_GST';
+  return VALID_GST_MODES.has(upper) ? upper : null;
+}
+
 function normalizeUserRole(role, fallback = 'RETAILER') {
   const upper = String(role || fallback).trim().toUpperCase().replace(/[^A-Z]/g, '');
   if (upper === 'ADMIN') return 'ADMIN';
@@ -55,6 +66,9 @@ async function ensureUserConfigSchema() {
       }
       if (!existingUserCols.has('gst_type_id')) {
         userAlters.push("ADD COLUMN gst_type_id VARCHAR(32) NULL DEFAULT 'ALL' AFTER gst_number");
+      }
+      if (!existingUserCols.has('gst_mode')) {
+        userAlters.push("ADD COLUMN gst_mode VARCHAR(32) NOT NULL DEFAULT 'P2P' AFTER gst_type_id");
       }
       if (!existingUserCols.has('state_id')) {
         userAlters.push('ADD COLUMN state_id VARCHAR(64) NULL AFTER gst_type_id');
@@ -168,6 +182,14 @@ async function ensureUserConfigSchema() {
       if (credAlters.length > 0) {
         await pool.execute(`ALTER TABLE api_credentials ${credAlters.join(', ')}`);
       }
+
+      const [txnCols] = await pool.execute('SHOW COLUMNS FROM transactions');
+      const existingTxnCols = new Set(txnCols.map((c) => String(c.Field).toLowerCase()));
+      if (!existingTxnCols.has('gst_mode')) {
+        await pool.execute(
+          'ALTER TABLE transactions ADD COLUMN gst_mode VARCHAR(32) NULL DEFAULT NULL AFTER circle'
+        );
+      }
     } catch (err) {
       userSchemaReadyPromise = null;
       console.warn('[UserConfig] ensureUserConfigSchema warning:', err.message);
@@ -202,6 +224,7 @@ function formatAdminUserRecord(row) {
     firm_name: row.firm_name || '',
     gst_number: row.gst_number || '',
     gst_type_id: row.gst_type_id || 'ALL',
+    gst_mode: normalizeUserGstMode(row.gst_mode, 'P2P') || 'P2P',
     state_id: row.state_id || '',
     address: row.address || '',
     pincode: row.pincode || '',
@@ -245,6 +268,8 @@ function formatAdminUserRecord(row) {
 }
 
 module.exports = {
+  VALID_GST_MODES,
+  normalizeUserGstMode,
   ensureUserConfigSchema,
   normalizeUserRole,
   formatAdminUserRecord,

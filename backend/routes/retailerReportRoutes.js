@@ -293,6 +293,9 @@ function formatRechargeRow(row, options = {}) {
 
   const cleanOpId = row.op_txn_id || row.op_ref_id || null;
 
+  const rawGstMode = row.txn_gst_mode || row.gst_mode || row.stock_gst_mode;
+  const resolvedGstMode = rawGstMode ? String(rawGstMode).trim().toUpperCase() : null;
+
   const payload = {
     id: row.id,
     txn_id: row.txn_id,
@@ -314,7 +317,8 @@ function formatRechargeRow(row, options = {}) {
     margin_percent: marginPercent,
     state: row.circle || '-',
     circle: row.circle || '-',
-    gst: resolveGstLabel(row.stock_gst_mode),
+    gst_mode: resolvedGstMode,
+    gst: resolveGstLabel(resolvedGstMode),
     category: resolveCategoryLabel(row.stock_type),
     status: displayStatus,
     op_ref_id: cleanOpId,
@@ -359,7 +363,7 @@ router.get('/transactions/search', async (req, res) => {
       ),
       pool.query(
         `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
-                t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
+                t.mobile, t.operator, t.circle, t.gst_mode AS txn_gst_mode, t.amount, t.status, t.op_ref_id, t.op_txn_id,
                 t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
                 (SELECT wl.opening_balance
                  FROM wallet_ledger wl
@@ -444,7 +448,7 @@ router.get('/reports/recharges', async (req, res) => {
       ),
       pool.query(
         `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
-                t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
+                t.mobile, t.operator, t.circle, t.gst_mode AS txn_gst_mode, t.amount, t.status, t.op_ref_id, t.op_txn_id,
                 t.user_comm, t.retailer_comm_amount, t.retailer_comm_percent, t.net_debit,
                 t.user_margin, t.commission_amt, t.charged_amt,
                 os.gst_mode AS stock_gst_mode, os.type AS stock_type,
@@ -504,7 +508,7 @@ router.get('/reports/recharges/export', async (req, res) => {
   try {
     const [rows] = await pool.query(
       `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
-              t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
+              t.mobile, t.operator, t.circle, t.gst_mode AS txn_gst_mode, t.amount, t.status, t.op_ref_id, t.op_txn_id,
               t.user_comm, t.retailer_comm_amount, t.retailer_comm_percent, t.net_debit,
               os.gst_mode AS stock_gst_mode, os.type AS stock_type
        FROM transactions t
@@ -1671,6 +1675,12 @@ async function handleGetMarginSettings(req, res) {
 }
 
 async function handlePutMarginSettings(req, res) {
+  if (req.body?.gst_mode !== undefined && req.user?.role !== 'ADMIN') {
+    return res.status(403).json({
+      status: 'FORBIDDEN',
+      message: 'GST Mode is managed strictly by Admin and cannot be modified by users.',
+    });
+  }
   try {
     const defaultRequiredMargin =
       req.body?.global_required_margin ??

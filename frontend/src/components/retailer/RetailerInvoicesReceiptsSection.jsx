@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import client, { downloadInvoicePdf } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import StatusBadge from '../StatusBadge';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
 
 export default function RetailerInvoicesReceiptsSection({ onBanner }) {
+  const { user } = useAuth();
+  const userGstMode = String(user?.gst_mode || 'P2P').toUpperCase();
   const [subTab, setSubTab] = useState('invoices');
   const [invoices, setInvoices] = useState([]);
   const [receipts, setReceipts] = useState([]);
@@ -64,25 +67,32 @@ export default function RetailerInvoicesReceiptsSection({ onBanner }) {
 
   return (
     <div className="space-y-4">
-      <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200 shadow-sm">
-        <button
-          type="button"
-          onClick={() => setSubTab('invoices')}
-          className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
-            subTab === 'invoices' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Monthly GST Invoices ({invoices.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('receipts')}
-          className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
-            subTab === 'receipts' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          Transaction & Wallet-Load Receipts ({receipts.length})
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setSubTab('invoices')}
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
+              subTab === 'invoices' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Monthly GST Invoices ({invoices.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('receipts')}
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold ${
+              subTab === 'receipts' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Transaction & Wallet-Load Receipts ({receipts.length})
+          </button>
+        </div>
+
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800">
+          <span>GST Mode: {userGstMode}</span>
+          <span className="font-normal text-indigo-600">— Managed by Admin</span>
+        </span>
       </div>
 
       {subTab === 'invoices' && (

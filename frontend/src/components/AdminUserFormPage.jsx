@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
-import { GST_TYPE_OPTIONS, INDIAN_STATES } from '../utils/constants';
+import { GST_MODE_OPTIONS, GST_TYPE_OPTIONS, INDIAN_STATES } from '../utils/constants';
 import { getApiErrorMessage } from '../utils/formatters';
 
 const DEFAULT_FALLBACK_ROLES = [
@@ -62,6 +62,7 @@ function createInitialFormState(defaultRoles, defaultPackages) {
     name: '',
     gst_number: '',
     gst_type_id: 'ALL',
+    gst_mode: 'P2P',
     is_active: true,
     is_locked: false,
     is_status_check: false,
@@ -175,6 +176,7 @@ export default function AdminUserFormPage({
           name: u.name || '',
           gst_number: u.gst_number || '',
           gst_type_id: u.gst_type_id || 'ALL',
+          gst_mode: u.gst_mode || 'P2P',
           is_active: Boolean(u.is_active),
           is_locked: Boolean(u.is_locked),
           is_status_check: Boolean(u.is_status_check),
@@ -276,6 +278,7 @@ export default function AdminUserFormPage({
       name: form.name.trim(),
       gst_number: form.gst_number.trim(),
       gst_type_id: form.gst_type_id || 'ALL',
+      gst_mode: form.gst_mode || 'P2P',
       is_active: form.is_active ? 1 : 0,
       is_locked: form.is_locked ? 1 : 0,
       is_status_check: form.is_status_check ? 1 : 0,
@@ -624,6 +627,23 @@ export default function AdminUserFormPage({
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
                     {GST_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    GST Mode <span className="text-[11px] font-normal text-slate-500">(Admin Only)</span>
+                  </label>
+                  <select
+                    value={form.gst_mode}
+                    onChange={(e) => setForm((p) => ({ ...p, gst_mode: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
+                  >
+                    {GST_MODE_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
