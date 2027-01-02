@@ -575,6 +575,11 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
             </tbody>
           </table>
         </div>
+        <div className="bg-gray-100 border-t border-gray-200 py-2 px-4 text-center">
+          <span className="text-sm font-medium text-violet-600">
+            Above Margins are Max Margin &amp; Total Stocks
+          </span>
+        </div>
       </div>
 
       {/* Admin Add / Edit Stock Modal */}
