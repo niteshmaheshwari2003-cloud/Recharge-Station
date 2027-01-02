@@ -1,0 +1,568 @@
+const pool = require('../config/db');
+const {
+  PLATFORM_SPREAD_PERCENT,
+  parseFloatMargin,
+  calculateUserMargin,
+  ensureOperatorStocksSetup,
+  normalizeOperator,
+  normalizeCircleUpper,
+  expandCircleAliases,
+} = require('./stockService');
+const { emitStockUpdated, emitMarginUpdated, emitAdminNavCounts } = require('./socketService');
+
+let marginSchemaPromise = null;
+
+/**
+ * Compute usable vendor balance in INR from vendor balance columns.
+ */
+function getVendorEffectiveBalance(row) {
+  const mainBal = Math.max(
+    Number(row.v_bal_inr || 0),
+    Number(row.balance_inr || 0),
+    Number(row.vendor_balance || 0)
+  );
+  const credit = Math.max(0, Number(row.credit_bal || 0));
+  const minKeep = Math.max(0, Number(row.min_amount || 0));
+  return {
+    rawBalance: mainBal,
+    usableBalance: Number((mainBal + credit - minKeep).toFixed(4)),
+  };
+}
+
+/**
+ * Idempotently ensure live margin tables, precision columns, and spread-protection setting exist.
+ */
+async function ensureVendorMarginProtectionSchema() {
+  if (marginSchemaPromise) return marginSchemaPromise;
+
+  marginSchemaPromise = (async () => {
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS vendor_live_margins (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        vendor_id BIGINT UNSIGNED NOT NULL,
+        operator_code VARCHAR(32) NOT NULL,
+        circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+        vendor_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        user_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+        source VARCHAR(50) NOT NULL DEFAULT 'ADMIN_MANUAL',
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_vlm_vendor_op_circle (vendor_id, operator_code, circle),
+        INDEX idx_vlm_op_circle_margin (operator_code, circle, is_enabled, vendor_margin),
+        CONSTRAINT fk_vlm_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS vendor_margin_logs (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        vendor_id BIGINT UNSIGNED NOT NULL,
+        vendor_name VARCHAR(120) NULL,
+        operator_code VARCHAR(32) NOT NULL,
+        circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+        old_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        new_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        user_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        margin_diff DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+        is_drop TINYINT(1) NOT NULL DEFAULT 0,
+        is_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
+        source VARCHAR(50) NOT NULL DEFAULT 'ADMIN_MANUAL',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_vml_drop_ack (is_drop, is_acknowledged, created_at),
+        INDEX idx_vml_vendor_op (vendor_id, operator_code, created_at),
+        CONSTRAINT fk_vml_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.execute(
+      `INSERT IGNORE INTO system_settings (setting_key, setting_value)
+       VALUES ('admin_block_below_spread', '0')`
+    );
+
+    try {
+      const [vomColRows] = await pool.execute(
+        "SHOW COLUMNS FROM vendor_operator_margins LIKE 'vendor_margin_percent'"
+      );
+      if (
+        vomColRows.length > 0 &&
+        !String(vomColRows[0].Type || '').toLowerCase().includes('(8,4)')
+      ) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins MODIFY COLUMN vendor_margin_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000'
+        );
+      }
+    } catch (err) {
+      console.warn('[VendorMargin] ALTER vendor_margin_percent warning:', err.message);
+    }
+
+    // Backfill vendor_live_margins from vendor_operator_margins where missing
+    await pool.execute(`
+      INSERT IGNORE INTO vendor_live_margins
+        (vendor_id, operator_code, circle, vendor_margin, user_margin, is_enabled, source)
+      SELECT vom.vendor_id,
+             UPPER(TRIM(vom.operator_code)),
+             'ALL',
+             COALESCE(vom.vendor_margin_percent, 0),
+             GREATEST(0, ROUND(COALESCE(vom.vendor_margin_percent, 0) - 1, 4)),
+             vom.is_enabled,
+             'BACKFILL'
+      FROM vendor_operator_margins vom
+    `);
+  })().catch((err) => {
+    marginSchemaPromise = null;
+    throw err;
+  });
+
+  return marginSchemaPromise;
+}
+
+async function getBlockBelowSpreadSetting(executor = pool) {
+  await ensureVendorMarginProtectionSchema();
+  const [rows] = await executor.execute(
+    "SELECT setting_value FROM system_settings WHERE setting_key = 'admin_block_below_spread' LIMIT 1"
+  );
+  if (rows.length === 0) return false;
+  const val = String(rows[0].setting_value || '').trim().toLowerCase();
+  return val === '1' || val === 'true';
+}
+
+async function setBlockBelowSpreadSetting(enabled) {
+  await ensureVendorMarginProtectionSchema();
+  const nextVal = enabled ? '1' : '0';
+  await pool.execute(
+    `INSERT INTO system_settings (setting_key, setting_value)
+     VALUES ('admin_block_below_spread', ?)
+     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+    [nextVal]
+  );
+  return enabled;
+}
+
+async function getUnacknowledgedMarginDropCount(executor = pool) {
+  await ensureVendorMarginProtectionSchema();
+  const [rows] = await executor.execute(
+    'SELECT COUNT(*) AS cnt FROM vendor_margin_logs WHERE is_drop = 1 AND is_acknowledged = 0'
+  );
+  return Number(rows[0]?.cnt || 0);
+}
+
+/**
+ * Sync matching active rows in operator_stocks to the highest active enabled vendor live margin
+ * so User Panel Live Stock immediately displays user_margin = MAX(0, vendor_margin - 1).
+ */
+async function syncLiveStockFromVendorMargins({ operatorCode, circle = 'ALL' }) {
+  await ensureOperatorStocksSetup();
+  await ensureVendorMarginProtectionSchema();
+
+  const op = normalizeOperator(operatorCode);
+  const rawCircle = String(circle || 'ALL').trim() || 'ALL';
+  const circleUpper = normalizeCircleUpper(rawCircle);
+  if (!op) return;
+
+  const { candidates } = await getHighestMarginHealthyVendors({
+    operator: op,
+    circle: rawCircle,
+    amount: 1,
+  });
+  const bestMargin = Number(
+    parseFloatMargin(candidates[0]?.vendor_margin || 0).toFixed(4)
+  );
+  if (bestMargin <= 0) return;
+
+  if (circleUpper === 'ALL') {
+    await pool.execute(
+      `UPDATE operator_stocks
+       SET margin_percent = ?
+       WHERE UPPER(TRIM(operator)) = ?
+         AND status = 'ACTIVE'
+         AND UPPER(TRIM(circle)) = 'ALL'`,
+      [bestMargin, op]
+    );
+  } else {
+    const aliases = expandCircleAliases(rawCircle);
+    const placeholders = aliases.map(() => '?').join(', ');
+    await pool.execute(
+      `UPDATE operator_stocks
+       SET margin_percent = ?
+       WHERE UPPER(TRIM(operator)) = ?
+         AND status = 'ACTIVE'
+         AND UPPER(TRIM(circle)) IN (${placeholders})`,
+      [bestMargin, op, ...aliases]
+    );
+  }
+}
+
+/**
+ * Update a vendor's live margin (admin manual edit or vendor API sync), recalculate user_margin,
+ * log the margin change / drop alert, sync Live Stock, and emit Socket.io updates.
+ */
+async function updateVendorLiveMargin({
+  vendorId,
+  operatorCode,
+  circle = 'ALL',
+  vendorMargin,
+  isEnabled,
+  source = 'ADMIN_MANUAL',
+  syncStock = true,
+}) {
+  await ensureVendorMarginProtectionSchema();
+
+  const vid = Number(vendorId);
+  const op = normalizeOperator(operatorCode);
+  const cleanCircle = String(circle || 'ALL').trim().slice(0, 80) || 'ALL';
+  const circleUpper = normalizeCircleUpper(cleanCircle);
+
+  if (!Number.isInteger(vid) || vid <= 0 || !op) {
+    throw new Error('Valid vendorId and operatorCode are required');
+  }
+
+  const [vendorRows] = await pool.execute(
+    'SELECT id, name, priority, is_active, balance_inr, v_bal_inr FROM vendors WHERE id = ? LIMIT 1',
+    [vid]
+  );
+  if (vendorRows.length === 0) {
+    return null;
+  }
+  const vendor = vendorRows[0];
+
+  const [prevLiveRows] = await pool.execute(
+    `SELECT vendor_margin, is_enabled
+     FROM vendor_live_margins
+     WHERE vendor_id = ? AND UPPER(TRIM(operator_code)) = ? AND UPPER(TRIM(circle)) = ?
+     LIMIT 1`,
+    [vid, op, circleUpper]
+  );
+  const [prevVomRows] = await pool.execute(
+    `SELECT vendor_margin_percent, is_enabled, consecutive_failures, cooldown_until, updated_at
+     FROM vendor_operator_margins
+     WHERE vendor_id = ? AND UPPER(TRIM(operator_code)) = ?
+     LIMIT 1`,
+    [vid, op]
+  );
+
+  const hadExistingRecord = prevLiveRows.length > 0 || prevVomRows.length > 0;
+  const oldMargin = Number(
+    parseFloatMargin(
+      prevLiveRows[0]?.vendor_margin ?? prevVomRows[0]?.vendor_margin_percent ?? 0
+    ).toFixed(4)
+  );
+
+  const parsedNextMargin =
+    vendorMargin !== undefined && vendorMargin !== null && vendorMargin !== ''
+      ? Number.parseFloat(vendorMargin)
+      : oldMargin;
+
+  if (!Number.isFinite(parsedNextMargin) || parsedNextMargin < 0 || parsedNextMargin > 100) {
+    throw new Error('vendor_margin_percent must be between 0 and 100');
+  }
+
+  const nextMargin = Number(parsedNextMargin.toFixed(4));
+  const nextUserMargin = calculateUserMargin(nextMargin);
+  const currentEnabled = Boolean(
+    prevLiveRows[0]?.is_enabled ?? prevVomRows[0]?.is_enabled ?? true
+  );
+  const nextEnabled = isEnabled !== undefined ? Boolean(isEnabled) : currentEnabled;
+
+  await pool.execute(
+    `INSERT INTO vendor_live_margins
+       (vendor_id, operator_code, circle, vendor_margin, user_margin, is_enabled, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       vendor_margin = VALUES(vendor_margin),
+       user_margin = VALUES(user_margin),
+       is_enabled = VALUES(is_enabled),
+       source = VALUES(source)`,
+    [vid, op, circleUpper, nextMargin, nextUserMargin, nextEnabled ? 1 : 0, source]
+  );
+
+  if (circleUpper === 'ALL' || prevVomRows.length === 0) {
+    await pool.execute(
+      `INSERT INTO vendor_operator_margins
+         (vendor_id, operator_code, vendor_margin_percent, is_enabled)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         vendor_margin_percent = VALUES(vendor_margin_percent),
+         is_enabled = VALUES(is_enabled)`,
+      [vid, op, nextMargin, nextEnabled ? 1 : 0]
+    );
+  }
+
+  let logEntry = null;
+  const marginDiff = Number((nextMargin - oldMargin).toFixed(4));
+  const isDrop = marginDiff < -0.0001;
+
+  if (hadExistingRecord && Math.abs(marginDiff) >= 0.0001) {
+    const [ins] = await pool.execute(
+      `INSERT INTO vendor_margin_logs
+         (vendor_id, vendor_name, operator_code, circle, old_margin, new_margin, user_margin, margin_diff, is_drop, is_acknowledged, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        vid,
+        vendor.name,
+        op,
+        circleUpper,
+        oldMargin,
+        nextMargin,
+        nextUserMargin,
+        marginDiff,
+        isDrop ? 1 : 0,
+        0,
+        source,
+      ]
+    );
+
+    logEntry = {
+      id: ins.insertId,
+      vendor_id: vid,
+      vendor_name: vendor.name,
+      operator_code: op,
+      circle: circleUpper,
+      old_margin: oldMargin,
+      new_margin: nextMargin,
+      user_margin: nextUserMargin,
+      margin_diff: marginDiff,
+      is_drop: isDrop,
+      is_acknowledged: false,
+      source,
+    };
+  }
+
+  if (syncStock) {
+    await syncLiveStockFromVendorMargins({ operatorCode: op, circle: circleUpper }).catch((err) => {
+      console.warn('[VendorMargin] syncLiveStockFromVendorMargins warning:', err.message);
+    });
+  }
+
+  const [updatedRows] = await pool.execute(
+    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+            v.balance_inr, v.v_bal_inr
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE vom.vendor_id = ? AND UPPER(TRIM(vom.operator_code)) = ?
+     LIMIT 1`,
+    [vid, op]
+  );
+
+  emitMarginUpdated({
+    source,
+    vendor_id: vid,
+    vendor_name: vendor.name,
+    operator_code: op,
+    circle: circleUpper,
+    old_margin: oldMargin,
+    vendor_margin_percent: nextMargin,
+    user_margin: nextUserMargin,
+    is_drop: isDrop,
+    is_enabled: nextEnabled,
+  }).catch(() => {});
+
+  emitStockUpdated({
+    action: 'vendor_margin_updated',
+    operator: op,
+    circle: circleUpper,
+    vendor_id: vid,
+    user_margin: nextUserMargin,
+  }).catch(() => {});
+
+  if (isDrop) {
+    emitAdminNavCounts().catch(() => {});
+  }
+
+  const updatedRow = updatedRows[0];
+  const isCoolingDown = Boolean(
+    updatedRow?.cooldown_until && new Date(updatedRow.cooldown_until) > new Date()
+  );
+
+  return {
+    vendor_margin: updatedRow
+      ? {
+          id: updatedRow.id,
+          vendor_id: Number(updatedRow.vendor_id),
+          vendor_name: updatedRow.vendor_name,
+          vendor_priority: Number(updatedRow.vendor_priority),
+          vendor_is_active: Boolean(updatedRow.vendor_is_active),
+          operator_code: updatedRow.operator_code,
+          circle: circleUpper,
+          vendor_margin_percent: nextMargin,
+          user_margin: nextUserMargin,
+          is_below_spread: nextMargin < PLATFORM_SPREAD_PERCENT,
+          balance_inr: Number(updatedRow.balance_inr || 0),
+          v_bal_inr: Number(updatedRow.v_bal_inr || 0),
+          consecutive_failures: Number(updatedRow.consecutive_failures || 0),
+          cooldown_until: updatedRow.cooldown_until,
+          is_cooling_down: isCoolingDown,
+          is_enabled: nextEnabled,
+          updated_at: updatedRow.updated_at,
+        }
+      : null,
+    log: logEntry,
+    is_drop: isDrop,
+  };
+}
+
+/**
+ * Batch sync margins returned by a vendor API response.
+ */
+async function syncVendorMarginsFromApi({ vendorId, margins = [], source = 'VENDOR_API_SYNC' }) {
+  const results = [];
+  for (const item of margins) {
+    if (!item || !item.operator_code) continue;
+    const marginVal = item.vendor_margin ?? item.vendor_margin_percent ?? item.margin;
+    if (marginVal === undefined || marginVal === null || marginVal === '') continue;
+    const updated = await updateVendorLiveMargin({
+      vendorId,
+      operatorCode: item.operator_code,
+      circle: item.circle || 'ALL',
+      vendorMargin: marginVal,
+      isEnabled: item.is_enabled,
+      source,
+    });
+    if (updated) results.push(updated);
+  }
+  return results;
+}
+
+/**
+ * Fetch all active, healthy, enabled vendors with sufficient balance for (operator, circle, amount),
+ * sorted strictly by HIGHEST current vendor_margin DESC, then priority ASC, id ASC.
+ */
+async function getHighestMarginHealthyVendors({
+  operator,
+  circle = 'ALL',
+  amount = 0,
+  excludeVendorIds = [],
+  executor = pool,
+}) {
+  await ensureVendorMarginProtectionSchema();
+
+  const op = normalizeOperator(operator);
+  const rawCircle = String(circle || 'ALL').trim() || 'ALL';
+  const circleAliases =
+    normalizeCircleUpper(rawCircle) === 'ALL' ? ['ALL'] : expandCircleAliases(rawCircle);
+  const circlePlaceholders = circleAliases.map(() => '?').join(', ');
+  const cleanAmount = Number(Number.parseFloat(amount || 0).toFixed(4));
+  const excludedSet = new Set(
+    (excludeVendorIds || [])
+      .filter((id) => id !== null && id !== undefined)
+      .map((id) => Number(id))
+  );
+
+  const [rows] = await executor.execute(
+    `SELECT v.*,
+            COALESCE(
+              (SELECT vlm_c.vendor_margin
+               FROM vendor_live_margins vlm_c
+               WHERE vlm_c.vendor_id = v.id
+                 AND UPPER(TRIM(vlm_c.operator_code)) = ?
+                 AND UPPER(TRIM(vlm_c.circle)) IN (${circlePlaceholders})
+               ORDER BY FIELD(UPPER(TRIM(vlm_c.circle)), ${circlePlaceholders})
+               LIMIT 1),
+              vlm_all.vendor_margin,
+              vom.vendor_margin_percent,
+              0
+            ) AS effective_vendor_margin,
+            COALESCE(
+              (SELECT vlm_c2.is_enabled
+               FROM vendor_live_margins vlm_c2
+               WHERE vlm_c2.vendor_id = v.id
+                 AND UPPER(TRIM(vlm_c2.operator_code)) = ?
+                 AND UPPER(TRIM(vlm_c2.circle)) IN (${circlePlaceholders})
+               ORDER BY FIELD(UPPER(TRIM(vlm_c2.circle)), ${circlePlaceholders})
+               LIMIT 1),
+              vlm_all.is_enabled,
+              vom.is_enabled,
+              1
+            ) AS effective_is_enabled,
+            vom.cooldown_until
+     FROM vendors v
+     LEFT JOIN vendor_live_margins vlm_all
+       ON vlm_all.vendor_id = v.id
+      AND UPPER(TRIM(vlm_all.operator_code)) = ?
+      AND UPPER(TRIM(vlm_all.circle)) = 'ALL'
+     LEFT JOIN vendor_operator_margins vom
+       ON vom.vendor_id = v.id
+      AND UPPER(TRIM(vom.operator_code)) = ?
+     WHERE v.is_active = 1
+     ORDER BY v.priority ASC, v.id ASC`,
+    [
+      op,
+      ...circleAliases,
+      ...circleAliases,
+      op,
+      ...circleAliases,
+      ...circleAliases,
+      op,
+      op,
+    ]
+  );
+
+  const now = new Date();
+  const healthyRows = rows.filter((row) => {
+    if (excludedSet.has(Number(row.id))) return false;
+    if (Number(row.effective_is_enabled) === 0) return false;
+    if (row.cooldown_until && new Date(row.cooldown_until) > now) return false;
+    if (String(row.vendor_type || '').toLowerCase() === 'defaultfailed') return false;
+    return true;
+  });
+
+  if (healthyRows.length === 0) {
+    return {
+      candidates: [],
+      insufficientBalance: false,
+      allVendorsBelowSpread: false,
+    };
+  }
+
+  const hasAnyVendorBalanceTracking = healthyRows.some((row) => {
+    const bal = getVendorEffectiveBalance(row);
+    return bal.rawBalance > 0 || Number(row.credit_bal || 0) > 0;
+  });
+
+  const fundedRows = healthyRows.filter((row) => {
+    const { rawBalance, usableBalance } = getVendorEffectiveBalance(row);
+    const hasConfiguredBalance = rawBalance > 0 || Number(row.credit_bal || 0) > 0;
+    if (hasConfiguredBalance) {
+      return usableBalance >= cleanAmount;
+    }
+    // If any vendor tracks balances, zero-balance vendors do NOT qualify ahead of funded vendors
+    return !hasAnyVendorBalanceTracking;
+  });
+
+  const normalized = fundedRows
+    .map((row) => {
+      const vm = Number(parseFloatMargin(row.effective_vendor_margin).toFixed(4));
+      return {
+        ...row,
+        id: Number(row.id),
+        priority: Number(row.priority || 1),
+        vendor_margin: vm,
+        vendor_margin_percent: vm,
+        user_margin: calculateUserMargin(vm),
+        usable_balance: getVendorEffectiveBalance(row).usableBalance,
+      };
+    })
+    .sort((a, b) => {
+      if (b.vendor_margin !== a.vendor_margin) return b.vendor_margin - a.vendor_margin;
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      return a.id - b.id;
+    });
+
+  return {
+    candidates: normalized,
+    insufficientBalance: healthyRows.length > 0 && normalized.length === 0,
+    allVendorsBelowSpread:
+      normalized.length > 0 && normalized.every((v) => v.vendor_margin < PLATFORM_SPREAD_PERCENT),
+  };
+}
+
+module.exports = {
+  getVendorEffectiveBalance,
+  ensureVendorMarginProtectionSchema,
+  getBlockBelowSpreadSetting,
+  setBlockBelowSpreadSetting,
+  getUnacknowledgedMarginDropCount,
+  syncLiveStockFromVendorMargins,
+  updateVendorLiveMargin,
+  syncVendorMarginsFromApi,
+  getHighestMarginHealthyVendors,
+};

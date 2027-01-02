@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../api/client';
+import { getSocket } from '../socket';
 import StatusBadge from './StatusBadge';
 import { formatDateTime, getApiErrorMessage } from '../utils/formatters';
 
@@ -45,6 +46,14 @@ export default function AdminSwitchesSection({
 
   useEffect(() => {
     loadRoutingExtras();
+  }, [loadRoutingExtras]);
+
+  useEffect(() => {
+    const sock = getSocket();
+    if (!sock) return undefined;
+    const onMargin = () => loadRoutingExtras();
+    sock.on('margin:updated', onMargin);
+    return () => sock.off('margin:updated', onMargin);
   }, [loadRoutingExtras]);
 
   useEffect(() => {
@@ -396,7 +405,8 @@ export default function AdminSwitchesSection({
                 <tr>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Vendor</th>
                   <th className="px-4 py-3 text-left font-semibold text-slate-600">Operator</th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Margin (%)</th>
+                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Vendor Margin (%)</th>
+                  <th className="px-4 py-3 text-left font-semibold text-slate-600">User Margin (1% Spread)</th>
                   <th className="px-4 py-3 text-center font-semibold text-slate-600">
                     Consecutive Failures
                   </th>
@@ -437,6 +447,18 @@ export default function AdminSwitchesSection({
                             Save
                           </button>
                         </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs font-bold text-emerald-700">
+                        {Math.max(
+                          0,
+                          Number((Number.parseFloat(marginDrafts[key] ?? row.vendor_margin_percent ?? 0) - 1).toFixed(4))
+                        ).toFixed(2)}
+                        %
+                        {Number.parseFloat(marginDrafts[key] ?? row.vendor_margin_percent ?? 0) < 1 && (
+                          <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                            &lt;1%
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-center font-mono font-bold text-slate-800">
                         {row.consecutive_failures}

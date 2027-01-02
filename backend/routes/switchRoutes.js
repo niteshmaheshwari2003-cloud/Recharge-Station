@@ -1,7 +1,16 @@
 const express = require('express');
 const pool = require('../config/db');
 const { verifyToken, requireAdmin, requireModulePermission } = require('../middleware/auth');
-const { emitStockUpdated, emitMarginUpdated } = require('../services/socketService');
+const { emitStockUpdated, emitMarginUpdated, emitAdminNavCounts } = require('../services/socketService');
+const { calculateUserMargin, PLATFORM_SPREAD_PERCENT } = require('../services/stockService');
+const {
+  ensureVendorMarginProtectionSchema,
+  getBlockBelowSpreadSetting,
+  setBlockBelowSpreadSetting,
+  getUnacknowledgedMarginDropCount,
+  updateVendorLiveMargin,
+  syncVendorMarginsFromApi,
+} = require('../services/vendorMarginService');
 const switchAdvancedRoutes = require('./switchAdvancedRoutes');
 
 const router = express.Router();
@@ -294,6 +303,8 @@ router.put('/users/:id/status', async (req, res) => {
 
 function formatVendorMargin(row) {
   const isCoolingDown = Boolean(row.cooldown_until && new Date(row.cooldown_until) > new Date());
+  const vm = Number(Number.parseFloat(row.vendor_margin_percent || 0).toFixed(4));
+  const um = calculateUserMargin(vm);
   return {
     id: row.id,
     vendor_id: row.vendor_id,
@@ -301,7 +312,12 @@ function formatVendorMargin(row) {
     vendor_priority: Number(row.vendor_priority),
     vendor_is_active: Boolean(row.vendor_is_active),
     operator_code: row.operator_code,
-    vendor_margin_percent: Number(row.vendor_margin_percent),
+    circle: row.circle || 'ALL',
+    vendor_margin_percent: vm,
+    user_margin: um,
+    is_below_spread: vm < PLATFORM_SPREAD_PERCENT,
+    balance_inr: Number(row.balance_inr || 0),
+    v_bal_inr: Number(row.v_bal_inr || 0),
     consecutive_failures: Number(row.consecutive_failures),
     cooldown_until: row.cooldown_until,
     is_cooling_down: isCoolingDown,
@@ -312,15 +328,24 @@ function formatVendorMargin(row) {
 
 router.get('/vendor-margins', async (req, res) => {
   try {
+    await ensureVendorMarginProtectionSchema();
     const [rows] = await pool.execute(
-      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active
+      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+              v.balance_inr, v.v_bal_inr
        FROM vendor_operator_margins vom
        JOIN vendors v ON v.id = vom.vendor_id
-       ORDER BY vom.operator_code ASC, v.priority ASC, v.id ASC`
+       ORDER BY vom.operator_code ASC, vom.vendor_margin_percent DESC, v.priority ASC, v.id ASC`
     );
+    const [blockBelowSpread, unacknowledgedDropCount] = await Promise.all([
+      getBlockBelowSpreadSetting(),
+      getUnacknowledgedMarginDropCount(),
+    ]);
 
     return res.status(200).json({
       status: 'OK',
+      platform_spread_percent: PLATFORM_SPREAD_PERCENT,
+      admin_block_below_spread: blockBelowSpread,
+      unacknowledged_drop_count: unacknowledgedDropCount,
       vendor_margins: rows.map(formatVendorMargin),
     });
   } catch (err) {
@@ -336,6 +361,10 @@ router.put('/vendor-margins', async (req, res) => {
   const vendorId = Number(req.body?.vendor_id);
   const operatorCode =
     typeof req.body?.operator_code === 'string' ? req.body.operator_code.trim().toUpperCase() : '';
+  const circle =
+    typeof req.body?.circle === 'string' && req.body.circle.trim() !== ''
+      ? req.body.circle.trim()
+      : 'ALL';
 
   if (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorCode) {
     return res.status(400).json({
@@ -345,6 +374,7 @@ router.put('/vendor-margins', async (req, res) => {
   }
 
   try {
+    await ensureVendorMarginProtectionSchema();
     const [vendorRows] = await pool.execute('SELECT id FROM vendors WHERE id = ? LIMIT 1', [
       vendorId,
     ]);
@@ -355,67 +385,45 @@ router.put('/vendor-margins', async (req, res) => {
       });
     }
 
-    await pool.execute(
-      `INSERT IGNORE INTO vendor_operator_margins (vendor_id, operator_code, vendor_margin_percent, is_enabled)
-       VALUES (?, ?, 0.00, 1)`,
-      [vendorId, operatorCode]
-    );
-
-    const [currentRows] = await pool.execute(
-      'SELECT * FROM vendor_operator_margins WHERE vendor_id = ? AND operator_code = ? LIMIT 1',
-      [vendorId, operatorCode]
-    );
-    const current = currentRows[0];
-
+    const rawMargin = req.body?.vendor_margin_percent ?? req.body?.vendor_margin;
     const nextMargin =
-      req.body?.vendor_margin_percent !== undefined
-        ? Math.round(Number(req.body.vendor_margin_percent) * 100) / 100
-        : Number(current.vendor_margin_percent);
-    const nextEnabled =
-      req.body?.is_enabled !== undefined
-        ? parseBooleanFlag(req.body.is_enabled, Boolean(current.is_enabled))
-        : Boolean(current.is_enabled);
+      rawMargin !== undefined && rawMargin !== null && rawMargin !== ''
+        ? Number.parseFloat(rawMargin)
+        : undefined;
 
-    if (!Number.isFinite(nextMargin) || nextMargin < 0 || nextMargin > 100) {
+    if (
+      nextMargin !== undefined &&
+      (!Number.isFinite(nextMargin) || nextMargin < 0 || nextMargin > 100)
+    ) {
       return res.status(400).json({
         status: 'ERROR',
         message: 'vendor_margin_percent must be between 0 and 100',
       });
     }
 
-    await pool.execute(
-      `UPDATE vendor_operator_margins
-       SET vendor_margin_percent = ?, is_enabled = ?
-       WHERE vendor_id = ? AND operator_code = ?`,
-      [nextMargin, nextEnabled ? 1 : 0, vendorId, operatorCode]
-    );
+    const nextEnabled =
+      req.body?.is_enabled !== undefined
+        ? parseBooleanFlag(req.body.is_enabled, true)
+        : undefined;
+    const source =
+      typeof req.body?.source === 'string' && req.body.source.trim() !== ''
+        ? req.body.source.trim().slice(0, 50)
+        : 'ADMIN_MANUAL';
 
-    const [updatedRows] = await pool.execute(
-      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active
-       FROM vendor_operator_margins vom
-       JOIN vendors v ON v.id = vom.vendor_id
-       WHERE vom.vendor_id = ? AND vom.operator_code = ?
-       LIMIT 1`,
-      [vendorId, operatorCode]
-    );
-
-    const formatted = formatVendorMargin(updatedRows[0]);
-    emitMarginUpdated({
-      source: 'vendor_margin',
-      vendor_id: formatted.vendor_id,
-      operator_code: formatted.operator_code,
-      vendor_margin_percent: formatted.vendor_margin_percent,
-      is_enabled: formatted.is_enabled,
-    }).catch(() => {});
-    emitStockUpdated({
-      action: 'vendor_margin_updated',
-      operator: formatted.operator_code,
-      vendor_id: formatted.vendor_id,
-    }).catch(() => {});
+    const result = await updateVendorLiveMargin({
+      vendorId,
+      operatorCode,
+      circle,
+      vendorMargin: nextMargin,
+      isEnabled: nextEnabled,
+      source,
+    });
 
     return res.status(200).json({
       status: 'OK',
-      vendor_margin: formatted,
+      vendor_margin: result.vendor_margin,
+      log: result.log,
+      is_drop: result.is_drop,
     });
   } catch (err) {
     console.error('Update vendor margin error:', err);
@@ -423,6 +431,142 @@ router.put('/vendor-margins', async (req, res) => {
       status: 'ERROR',
       message: 'Internal server error',
     });
+  }
+});
+
+router.post('/vendor-margins/sync', async (req, res) => {
+  const vendorId = Number(req.body?.vendor_id);
+  const items = Array.isArray(req.body?.margins) ? req.body.margins : [];
+  if (!Number.isInteger(vendorId) || vendorId <= 0 || items.length === 0) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Valid vendor_id and non-empty margins array are required',
+    });
+  }
+
+  try {
+    const results = await syncVendorMarginsFromApi({
+      vendorId,
+      margins: items,
+      source: req.body?.source || 'VENDOR_API_SYNC',
+    });
+    return res.status(200).json({
+      status: 'OK',
+      updated_count: results.length,
+      drops_detected: results.filter((r) => r.is_drop).length,
+      results,
+    });
+  } catch (err) {
+    console.error('Sync vendor margins error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/vendor-margin-logs', async (req, res) => {
+  try {
+    await ensureVendorMarginProtectionSchema();
+    const limitRaw = Number(req.query.limit || 50);
+    const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50;
+    const onlyDrops = req.query.drops_only === 'true' || req.query.drops_only === '1';
+
+    const whereSql = onlyDrops ? 'WHERE is_drop = 1' : '';
+    const [logs] = await pool.query(
+      `SELECT id, vendor_id, vendor_name, operator_code, circle,
+              old_margin, new_margin, user_margin, margin_diff,
+              is_drop, is_acknowledged, source, created_at
+       FROM vendor_margin_logs
+       ${whereSql}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`,
+      [limit]
+    );
+    const [unacknowledgedDropCount, blockBelowSpread] = await Promise.all([
+      getUnacknowledgedMarginDropCount(),
+      getBlockBelowSpreadSetting(),
+    ]);
+
+    return res.status(200).json({
+      status: 'OK',
+      unacknowledged_drop_count: unacknowledgedDropCount,
+      admin_block_below_spread: blockBelowSpread,
+      logs: logs.map((l) => ({
+        ...l,
+        old_margin: Number(l.old_margin),
+        new_margin: Number(l.new_margin),
+        user_margin: Number(l.user_margin),
+        margin_diff: Number(l.margin_diff),
+        is_drop: Boolean(l.is_drop),
+        is_acknowledged: Boolean(l.is_acknowledged),
+      })),
+    });
+  } catch (err) {
+    console.error('List vendor margin logs error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/vendor-margin-logs/acknowledge', async (req, res) => {
+  try {
+    await ensureVendorMarginProtectionSchema();
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0)
+      : [];
+
+    if (ids.length > 0) {
+      const placeholders = ids.map(() => '?').join(', ');
+      await pool.execute(
+        `UPDATE vendor_margin_logs SET is_acknowledged = 1 WHERE id IN (${placeholders})`,
+        ids
+      );
+    } else {
+      await pool.execute(
+        'UPDATE vendor_margin_logs SET is_acknowledged = 1 WHERE is_drop = 1 AND is_acknowledged = 0'
+      );
+    }
+
+    emitAdminNavCounts().catch(() => {});
+    const remaining = await getUnacknowledgedMarginDropCount();
+    return res.status(200).json({
+      status: 'OK',
+      unacknowledged_drop_count: remaining,
+    });
+  } catch (err) {
+    console.error('Acknowledge margin logs error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.get('/margin-protection', async (req, res) => {
+  try {
+    const [enabled, unacknowledgedDropCount] = await Promise.all([
+      getBlockBelowSpreadSetting(),
+      getUnacknowledgedMarginDropCount(),
+    ]);
+    return res.status(200).json({
+      status: 'OK',
+      platform_spread_percent: PLATFORM_SPREAD_PERCENT,
+      admin_block_below_spread: enabled,
+      unacknowledged_drop_count: unacknowledgedDropCount,
+    });
+  } catch (err) {
+    console.error('Get margin protection error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.put('/margin-protection', async (req, res) => {
+  try {
+    const current = await getBlockBelowSpreadSetting();
+    const nextEnabled = parseBooleanFlag(req.body?.admin_block_below_spread, current);
+    await setBlockBelowSpreadSetting(nextEnabled);
+    return res.status(200).json({
+      status: 'OK',
+      platform_spread_percent: PLATFORM_SPREAD_PERCENT,
+      admin_block_below_spread: nextEnabled,
+    });
+  } catch (err) {
+    console.error('Update margin protection error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 

@@ -15,6 +15,7 @@ const {
 } = require('../services/vendorService');
 const { executeDynamicVendorHttp } = require('../services/vendorExecutionService');
 const { emitStockUpdated } = require('../services/socketService');
+const { ensureVendorMarginProtectionSchema } = require('../services/vendorMarginService');
 
 const router = express.Router();
 
@@ -198,9 +199,28 @@ router.get('/failed-alerts', async (req, res) => {
       }
     }
 
+    await ensureVendorMarginProtectionSchema().catch(() => {});
+    const [marginDropRows] = await pool
+      .execute(
+        `SELECT id, vendor_id, vendor_name, operator_code, circle,
+                old_margin, new_margin, user_margin, margin_diff, created_at
+         FROM vendor_margin_logs
+         WHERE is_drop = 1 AND is_acknowledged = 0
+         ORDER BY created_at DESC, id DESC
+         LIMIT 15`
+      )
+      .catch(() => [[]]);
+
     return res.status(200).json({
       status: 'OK',
       alerts: Array.from(alertsMap.values()),
+      margin_drop_alerts: marginDropRows.map((m) => ({
+        ...m,
+        old_margin: Number(m.old_margin),
+        new_margin: Number(m.new_margin),
+        user_margin: Number(m.user_margin),
+        margin_diff: Number(m.margin_diff),
+      })),
     });
   } catch (err) {
     console.error('Failed vendor alerts error:', err);

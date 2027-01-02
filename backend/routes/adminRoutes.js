@@ -17,6 +17,7 @@ const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/a
 const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
 const { ensureOperatorStocksSetup } = require('../services/stockService');
 const { getPendingKycCount } = require('../services/kycService');
+const { getUnacknowledgedMarginDropCount } = require('../services/vendorMarginService');
 const {
   ensureUserConfigSchema,
   normalizeUserRole,
@@ -3005,6 +3006,7 @@ router.get('/nav-counts', async (req, res) => {
       [procRows],
       [compRows],
       [fundRows],
+      [marginDropCount],
       queueCounts,
       highRiskAuditCount,
       pendingKycCount,
@@ -3017,6 +3019,9 @@ router.get('/nav-counts', async (req, res) => {
       pool
         .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE UPPER(status) = 'PENDING'")
         .catch(() => [[{ cnt: 0 }]]),
+      getUnacknowledgedMarginDropCount()
+        .then((c) => [c])
+        .catch(() => [0]),
       rechargeQueue.getJobCounts('wait', 'active', 'delayed').catch(() => ({
         wait: 0,
         active: 0,
@@ -3047,6 +3052,7 @@ router.get('/nav-counts', async (req, res) => {
       queueProcessingCount,
       pendingWalletRequests: pendingFundRequests,
       daybookPendingCount: pendingFundRequests,
+      marginDropCount: Number(marginDropCount || 0),
       highRiskAuditCount: Number(highRiskAuditCount || 0),
       pendingKycCount: Number(pendingKycCount || 0),
       enableTestCallbacks: isTestCallbackAllowed(),

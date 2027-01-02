@@ -4,11 +4,14 @@ const { rechargeQueue } = require('../config/queue');
 const { checkAndSendLowBalanceAlert } = require('./whatsappService');
 const { acquireDuplicateGuard, releaseDuplicateGuard } = require('./dupGuard');
 const {
+  PLATFORM_SPREAD_PERCENT,
   StockValidationError,
   parseFloatMargin,
   calculateRechargeFinancials,
   reserveAndDeductStockInTx,
 } = require('./stockService');
+const { buildRoutingPlan } = require('./routingService');
+const { getBlockBelowSpreadSetting } = require('./vendorMarginService');
 const { emitRechargeUpdated } = require('./socketService');
 const { ensureDispatchColumns } = require('./dispatchService');
 
@@ -200,22 +203,58 @@ async function executeRechargeRequest({
       throw stockErr;
     }
 
+    // Pre-hit highest-margin healthy vendor check + spread protection
+    const preHitPlan = await buildRoutingPlan({
+      user_id: userId,
+      operator: operatorCode,
+      circle: cleanCircle || 'ALL',
+      amount: cleanAmount,
+      executor: conn,
+    });
+
+    if (preHitPlan.insufficientVendorBalance) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        503,
+        'VENDOR_LOW_BALANCE',
+        'All active vendors currently have insufficient balance for this recharge amount.',
+        {},
+        'VENDOR_INSUFFICIENT_BALANCE'
+      );
+    }
+
+    const selectedVendor = preHitPlan.candidates?.[0] || null;
     let rawVendorMargin = parseFloatMargin(
       stockReservation.vendor_margin ?? stockReservation.margin_percent
     );
-    if (rawVendorMargin <= 0) {
-      const [vomRows] = await conn.execute(
-        `SELECT vom.vendor_margin_percent
-         FROM vendor_operator_margins vom
-         JOIN vendors v ON v.id = vom.vendor_id
-         WHERE v.is_active = 1 AND UPPER(vom.operator_code) = ?
-         ORDER BY v.priority ASC, v.id ASC
-         LIMIT 1`,
-        [operatorCode]
+    if (selectedVendor) {
+      const selectedVendorMargin = parseFloatMargin(
+        selectedVendor.vendor_margin ?? selectedVendor.vendor_margin_percent
       );
-      if (vomRows.length > 0) {
-        rawVendorMargin = parseFloatMargin(vomRows[0].vendor_margin_percent);
+      if (selectedVendorMargin > 0 || rawVendorMargin <= 0) {
+        rawVendorMargin = selectedVendorMargin;
+      } else if (selectedVendor.vendor_margin !== undefined && selectedVendor.vendor_margin !== null) {
+        // Respect explicit low vendor margin (< 1%) on selected vendor rather than masking it
+        rawVendorMargin = selectedVendorMargin;
       }
+    }
+
+    const blockBelowSpread = await getBlockBelowSpreadSetting(conn);
+    if (blockBelowSpread && rawVendorMargin < PLATFORM_SPREAD_PERCENT) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        400,
+        'BLOCKED',
+        `Recharge blocked by spread protection: live vendor margin (${rawVendorMargin.toFixed(
+          2
+        )}%) is below ${PLATFORM_SPREAD_PERCENT.toFixed(1)}% platform spread.`,
+        {
+          vendor_margin: rawVendorMargin,
+          min_required_margin: PLATFORM_SPREAD_PERCENT,
+          vendor_id: selectedVendor?.id || null,
+        },
+        'BELOW_PLATFORM_SPREAD'
+      );
     }
 
     const financials = calculateRechargeFinancials(cleanAmount, rawVendorMargin);
@@ -312,6 +351,7 @@ async function executeRechargeRequest({
         circle: cleanCircle,
         amount: cleanAmount,
         our_txn_id: ourTxnId,
+        preferred_vendor_id: selectedVendor?.id || null,
       },
       { jobId: txnId }
     );

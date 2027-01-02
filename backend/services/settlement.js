@@ -305,8 +305,11 @@ async function finalizeTransaction(
       const effectiveVendorId = vendorId ?? row.vendor_id ?? null;
       const amountVal = Number(Number.parseFloat(row.amount || 0).toFixed(4));
       let effectiveVendorMargin = parseFloatMargin(row.vendor_margin);
+      const alreadyLockedSnapshot =
+        Number.parseFloat(row.charged_amt || 0) > 0 ||
+        (row.vendor_margin !== null && row.vendor_margin !== undefined && effectiveVendorMargin > 0);
 
-      if (effectiveVendorId && operatorCode) {
+      if (!alreadyLockedSnapshot && effectiveVendorId && operatorCode) {
         const [vMarginRows] = await conn.execute(
           'SELECT vendor_margin_percent FROM vendor_operator_margins WHERE vendor_id = ? AND operator_code = ? LIMIT 1',
           [effectiveVendorId, operatorCode]

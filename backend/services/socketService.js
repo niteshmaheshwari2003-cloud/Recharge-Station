@@ -159,24 +159,33 @@ async function emitToRoom(room, event, payload) {
 }
 
 async function getNavCountsSnapshot() {
-  const [[pendingTxnRows], [procRows], [compRows], [fundRows], pendingKycCount] = await Promise.all([
-    pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
-    pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) IN ('PROCESSING', 'ACCEPTED')"),
-    pool
-      .execute(
-        "SELECT COUNT(*) AS cnt FROM complaints WHERE UPPER(status) IN ('PENDING', 'OPEN', 'IN_PROGRESS')"
-      )
-      .catch(() => [[{ cnt: 0 }]]),
-    pool
-      .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE UPPER(status) = 'PENDING'")
-      .catch(() => [[{ cnt: 0 }]]),
-    getPendingKycCount().catch(() => 0),
-  ]);
+  const [[pendingTxnRows], [procRows], [compRows], [fundRows], [marginDropRows], pendingKycCount] =
+    await Promise.all([
+      pool.execute("SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) = 'PENDING'"),
+      pool.execute(
+        "SELECT COUNT(*) AS cnt FROM transactions WHERE UPPER(status) IN ('PROCESSING', 'ACCEPTED')"
+      ),
+      pool
+        .execute(
+          "SELECT COUNT(*) AS cnt FROM complaints WHERE UPPER(status) IN ('PENDING', 'OPEN', 'IN_PROGRESS')"
+        )
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute("SELECT COUNT(*) AS cnt FROM fund_requests WHERE UPPER(status) = 'PENDING'")
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute(
+          'SELECT COUNT(*) AS cnt FROM vendor_margin_logs WHERE is_drop = 1 AND is_acknowledged = 0'
+        )
+        .catch(() => [[{ cnt: 0 }]]),
+      getPendingKycCount().catch(() => 0),
+    ]);
 
   const pendingRecharges = Number(pendingTxnRows[0]?.cnt || 0);
   const processingCount = Number(procRows[0]?.cnt || 0);
   const openComplaints = Number(compRows[0]?.cnt || 0);
   const pendingFundRequests = Number(fundRows[0]?.cnt || 0);
+  const marginDropCount = Number(marginDropRows[0]?.cnt || 0);
 
   return {
     pendingRecharges,
@@ -188,6 +197,7 @@ async function getNavCountsSnapshot() {
     pendingFundRequestsCount: pendingFundRequests,
     pendingWalletRequests: pendingFundRequests,
     daybookPendingCount: pendingFundRequests,
+    marginDropCount,
     pendingKycCount: Number(pendingKycCount || 0),
     emitted_at: new Date().toISOString(),
   };

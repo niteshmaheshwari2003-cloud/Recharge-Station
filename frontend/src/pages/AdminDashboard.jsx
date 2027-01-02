@@ -174,6 +174,7 @@ export default function AdminDashboard() {
   const [totalTransactions, setTotalTransactions] = useState(0);
   const [vendors, setVendors] = useState([]);
   const [vendorAlerts, setVendorAlerts] = useState([]);
+  const [marginDropAlerts, setMarginDropAlerts] = useState([]);
   const [alertsDismissed, setAlertsDismissed] = useState(false);
   const [invoices, setInvoices] = useState([]);
   const [globalRechargeEnabled, setGlobalRechargeEnabled] = useState(true);
@@ -184,6 +185,7 @@ export default function AdminDashboard() {
   const [queueProcessingCount, setQueueProcessingCount] = useState(0);
   const [pendingFundCount, setPendingFundCount] = useState(0);
   const [pendingKycCount, setPendingKycCount] = useState(0);
+  const [marginDropCount, setMarginDropCount] = useState(0);
   const [daybookPendingCount, setDaybookPendingCount] = useState(0);
   const [highRiskAuditCount, setHighRiskAuditCount] = useState(0);
   const [inspectAuditTxnId, setInspectAuditTxnId] = useState('');
@@ -293,6 +295,7 @@ export default function AdminDashboard() {
       setTotalTransactions(Number(txnsRes.data.total ?? (txnsRes.data.transactions || []).length));
       setVendors(vendorsRes.data.vendors || []);
       setVendorAlerts(alertsRes.data.alerts || []);
+      setMarginDropAlerts(alertsRes.data.margin_drop_alerts || []);
       if (isRefresh) setAlertsDismissed(false);
       setInvoices(invoicesRes.data.invoices || []);
       setGlobalRechargeEnabled(Boolean(switchesRes.data.global_recharge_enabled));
@@ -316,6 +319,13 @@ export default function AdminDashboard() {
       setQueueProcessingCount(Number(navCountsRes.data.queueProcessingCount || 0));
       setHighRiskAuditCount(Number(navCountsRes.data.highRiskAuditCount || 0));
       setPendingKycCount(Number(navCountsRes.data.pendingKycCount || 0));
+      setMarginDropCount(
+        Number(
+          navCountsRes.data.marginDropCount ??
+            (alertsRes.data.margin_drop_alerts || []).length ??
+            0
+        )
+      );
       setPendingFundCount(nextFundPending);
       setDaybookPendingCount(
         navCountsRes.data.daybookPendingCount !== undefined
@@ -358,6 +368,9 @@ export default function AdminDashboard() {
       }
       if (data.pendingKycCount !== undefined) {
         setPendingKycCount(Number(data.pendingKycCount || 0));
+      }
+      if (data.marginDropCount !== undefined) {
+        setMarginDropCount(Number(data.marginDropCount || 0));
       }
       setPendingFundCount(nextFundPending);
       setDaybookPendingCount(
@@ -430,6 +443,9 @@ export default function AdminDashboard() {
       if (counts.pendingKycCount !== undefined) {
         setPendingKycCount(Number(counts.pendingKycCount || 0));
       }
+      if (counts.marginDropCount !== undefined) {
+        setMarginDropCount(Number(counts.marginDropCount || 0));
+      }
       if (
         counts.pendingFundRequests !== undefined ||
         counts.pendingFundRequestsCount !== undefined ||
@@ -453,14 +469,24 @@ export default function AdminDashboard() {
       setTransactions((prev) => mergeTransactionSocketUpdate(prev, payload));
     };
 
+    const handleMarginUpdated = () => {
+      pollNavCounts();
+      client
+        .get('/admin/vendors/failed-alerts')
+        .then((res) => setMarginDropAlerts(res.data?.margin_drop_alerts || []))
+        .catch(() => {});
+    };
+
     sock.on('admin:nav-counts', handleNavCounts);
     sock.on('recharge:updated', handleRechargeUpdated);
     sock.on('kyc:updated', pollNavCounts);
+    sock.on('margin:updated', handleMarginUpdated);
 
     return () => {
       sock.off('admin:nav-counts', handleNavCounts);
       sock.off('recharge:updated', handleRechargeUpdated);
       sock.off('kyc:updated', pollNavCounts);
+      sock.off('margin:updated', handleMarginUpdated);
     };
   }, [pollNavCounts]);
 
@@ -687,10 +713,16 @@ export default function AdminDashboard() {
         label: 'Margin',
         icon: 'margin',
         module: 'reports',
+        badges: marginDropCount > 0 ? [marginDropCount] : [],
         items: [
           { id: 'margin-user', label: 'User Margin', module: 'settings' },
           { id: 'margin-company-balance', label: 'Company Balance', module: 'wallet' },
-          { id: 'margin-vendor', label: 'Vendor Margin', module: 'vendors' },
+          {
+            id: 'margin-vendor',
+            label: 'Vendor Margin',
+            module: 'vendors',
+            badge: marginDropCount,
+          },
           { id: 'margin-div-1', divider: true },
           { id: 'margin-profit-all', label: 'Profit- All' },
           { id: 'margin-profit-vendor', label: 'Profit- Vendor Wise' },
@@ -741,6 +773,7 @@ export default function AdminDashboard() {
     queueProcessingCount,
     pendingFundCount,
     pendingKycCount,
+    marginDropCount,
     daybookPendingCount,
     highRiskAuditCount,
     handleTabChange,
@@ -1110,6 +1143,46 @@ export default function AdminDashboard() {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {(marginDropCount > 0 || marginDropAlerts.length > 0) && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="font-bold text-amber-900">MARGIN DROP WARNING: </span>
+            {marginDropAlerts.length > 0
+              ? marginDropAlerts
+                  .slice(0, 3)
+                  .map(
+                    (m) =>
+                      `${m.vendor_name || `Vendor #${m.vendor_id}`} ${m.operator_code}: ${Number(
+                        m.old_margin
+                      ).toFixed(2)}% → ${Number(m.new_margin).toFixed(2)}%`
+                  )
+                  .join(' · ')
+              : `${marginDropCount} vendor commission drop(s) detected.`}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleTabChange('margin-vendor')}
+              className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-bold text-white hover:bg-amber-700"
+            >
+              Inspect Margin Logs
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await client.post('/admin/vendor-margin-logs/acknowledge', {}).catch(() => {});
+                setMarginDropAlerts([]);
+                setMarginDropCount(0);
+                pollNavCounts();
+              }}
+              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Acknowledge
+            </button>
+          </div>
         </div>
       )}
 

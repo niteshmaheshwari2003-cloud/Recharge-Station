@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { getHighestMarginHealthyVendors } = require('./vendorMarginService');
 
 const DEFAULT_OPERATORS = ['JIO', 'AIRTEL', 'VI', 'BSNL'];
 let routingRulesEnsurePromise = null;
@@ -378,11 +379,19 @@ async function evaluateRouteBlocks({ user_id, operator, amount }) {
 
 /**
  * Build an ordered routing plan considering route_blocks, operator_circle_switches,
- * vendor_backup_routes, and legacy operator_switches.
+ * vendor_backup_routes, highest-margin live vendor auto-switching, and balance checks.
  */
-async function buildRoutingPlan({ user_id, operator, circle, amount }) {
+async function buildRoutingPlan({
+  user_id,
+  operator,
+  circle,
+  amount,
+  preferred_vendor_id = null,
+  executor = pool,
+}) {
   const op = String(operator || '').trim().toUpperCase();
   const cir = String(circle || 'ALL').trim() || 'ALL';
+  const dbExec = executor || pool;
 
   const blockOutcome = await evaluateRouteBlocks({ user_id, operator: op, amount });
   if (blockOutcome.forcedCallbackPending) {
@@ -410,7 +419,7 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
   const numericAmount = Number(amount);
   const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
   if (op && hasValidAmount) {
-    const [ruleRows] = await pool.execute(
+    const [ruleRows] = await dbExec.execute(
       `SELECT rr.*, v.name, v.api_url, v.status_check_url, v.api_key, v.priority AS vendor_priority,
               COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
        FROM routing_rules rr
@@ -443,7 +452,8 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
         status_check_url: row.status_check_url,
         api_key: row.api_key,
         priority: Number(row.priority),
-        vendor_margin_percent: row.vendor_margin_percent,
+        vendor_margin: Number(Number.parseFloat(row.vendor_margin_percent || 0).toFixed(4)),
+        vendor_margin_percent: Number(Number.parseFloat(row.vendor_margin_percent || 0).toFixed(4)),
       });
     }
 
@@ -459,7 +469,7 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     }
   }
 
-  const [circleRows] = await pool.execute(
+  const [circleRows] = await dbExec.execute(
     `SELECT *
      FROM operator_circle_switches
      WHERE operator = ? AND circle IN (?, 'ALL') AND is_active = 1
@@ -468,7 +478,7 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     [op, cir, cir]
   );
 
-  const [opSwitchRows] = await pool.execute(
+  const [opSwitchRows] = await dbExec.execute(
     `SELECT routing_mode, primary_vendor_id, backup_vendor_id
      FROM operator_switches
      WHERE operator_code = ?
@@ -476,7 +486,7 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     [op]
   );
 
-  const [backupRows] = await pool.execute(
+  const [backupRows] = await dbExec.execute(
     `SELECT vbr.*, v.name, v.api_url, v.status_check_url, v.api_key, v.priority AS vendor_priority
      FROM vendor_backup_routes vbr
      JOIN vendors v ON v.id = vbr.vendor_id
@@ -513,7 +523,10 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     const v = await fetchEligibleVendorById(vid, op, { ignoreCooldown });
     if (v) {
       seenVendorIds.add(Number(v.id));
-      candidates.push(v);
+      candidates.push({
+        ...v,
+        vendor_margin: Number(Number.parseFloat(v.vendor_margin_percent || 0).toFixed(4)),
+      });
     }
   }
 
@@ -534,41 +547,42 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     };
   }
 
-  // AUTO mode: primary_vendor_id -> vendor_backup_routes (P1 -> P2 -> P3) -> circle backup -> BEST_MARGIN/priority fallback
-  if (primaryVendorId) {
-    await tryPushVendorById(primaryVendorId, false);
+  // AUTO / BEST_MARGIN pre-hit switching: rank active, healthy, sufficiently funded vendors by HIGHEST live vendor_margin DESC
+  const bestMarginResult = await getHighestMarginHealthyVendors({
+    operator: op,
+    circle: cir,
+    amount: hasValidAmount ? numericAmount : 0,
+    excludeVendorIds: Array.from(blockedIds),
+    executor: dbExec,
+  });
+
+  if (preferred_vendor_id) {
+    const preferredMatch = bestMarginResult.candidates.find(
+      (c) => Number(c.id) === Number(preferred_vendor_id)
+    );
+    if (preferredMatch && !seenVendorIds.has(Number(preferredMatch.id))) {
+      seenVendorIds.add(Number(preferredMatch.id));
+      candidates.push(preferredMatch);
+    }
   }
 
-  for (const br of backupRows) {
-    await tryPushVendorById(br.vendor_id, false);
-  }
-
-  if (backupVendorId) {
-    await tryPushVendorById(backupVendorId, false);
-  }
-
-  // Add remaining active non-blocked, non-cooldown vendors as fallback chain
-  const [extraRows] = await pool.execute(
-    `SELECT v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority,
-            COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
-     FROM vendors v
-     LEFT JOIN vendor_operator_margins vom
-       ON vom.vendor_id = v.id AND vom.operator_code = ?
-     WHERE v.is_active = 1
-       AND COALESCE(vom.is_enabled, 1) = 1
-       AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
-     ORDER BY ${
-       legacySwitch?.routing_mode === 'BEST_MARGIN'
-         ? 'COALESCE(vom.vendor_margin_percent, 0) DESC, v.priority ASC, v.id ASC'
-         : 'v.priority ASC, v.id ASC'
-     }`,
-    [op]
-  );
-
-  for (const row of extraRows) {
+  for (const row of bestMarginResult.candidates) {
     if (!seenVendorIds.has(Number(row.id)) && !blockedIds.has(Number(row.id))) {
       seenVendorIds.add(Number(row.id));
       candidates.push(row);
+    }
+  }
+
+  // Append any explicitly configured backup routes that may not have been added yet (if funded check passed or no funded options)
+  if (!bestMarginResult.insufficientBalance) {
+    if (primaryVendorId) {
+      await tryPushVendorById(primaryVendorId, false);
+    }
+    for (const br of backupRows) {
+      await tryPushVendorById(br.vendor_id, false);
+    }
+    if (backupVendorId) {
+      await tryPushVendorById(backupVendorId, false);
     }
   }
 
@@ -576,7 +590,13 @@ async function buildRoutingPlan({ user_id, operator, circle, amount }) {
     routingMode: 'AUTO',
     forcedCallbackPending: false,
     blocked: false,
-    reason: candidates.length === 0 ? 'no-eligible-vendor' : null,
+    insufficientVendorBalance: Boolean(bestMarginResult.insufficientBalance && candidates.length === 0),
+    reason:
+      candidates.length === 0
+        ? bestMarginResult.insufficientBalance
+          ? 'insufficient-vendor-balance'
+          : 'no-eligible-vendor'
+        : null,
     candidates,
   };
 }

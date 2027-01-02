@@ -369,7 +369,7 @@ CREATE TABLE IF NOT EXISTS vendor_operator_margins (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   vendor_id BIGINT UNSIGNED NOT NULL,
   operator_code VARCHAR(32) NOT NULL,
-  vendor_margin_percent DECIMAL(5, 2) NOT NULL DEFAULT 0.00,
+  vendor_margin_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
   consecutive_failures INT NOT NULL DEFAULT 0,
   cooldown_until DATETIME NULL,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
@@ -378,6 +378,43 @@ CREATE TABLE IF NOT EXISTS vendor_operator_margins (
   INDEX idx_vom_operator_margin (operator_code, is_enabled, vendor_margin_percent),
   CONSTRAINT fk_vom_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vendor_live_margins (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  vendor_id BIGINT UNSIGNED NOT NULL,
+  operator_code VARCHAR(32) NOT NULL,
+  circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+  vendor_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  user_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  source VARCHAR(50) NOT NULL DEFAULT 'ADMIN_MANUAL',
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_vlm_vendor_op_circle (vendor_id, operator_code, circle),
+  INDEX idx_vlm_op_circle_margin (operator_code, circle, is_enabled, vendor_margin),
+  CONSTRAINT fk_vlm_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vendor_margin_logs (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  vendor_id BIGINT UNSIGNED NOT NULL,
+  vendor_name VARCHAR(120) NULL,
+  operator_code VARCHAR(32) NOT NULL,
+  circle VARCHAR(80) NOT NULL DEFAULT 'ALL',
+  old_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  new_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  user_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  margin_diff DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  is_drop TINYINT(1) NOT NULL DEFAULT 0,
+  is_acknowledged TINYINT(1) NOT NULL DEFAULT 0,
+  source VARCHAR(50) NOT NULL DEFAULT 'ADMIN_MANUAL',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_vml_drop_ack (is_drop, is_acknowledged, created_at),
+  INDEX idx_vml_vendor_op (vendor_id, operator_code, created_at),
+  CONSTRAINT fk_vml_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO system_settings (setting_key, setting_value) VALUES
+('admin_block_below_spread', '0');
 
 CREATE TABLE IF NOT EXISTS routing_alerts (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,

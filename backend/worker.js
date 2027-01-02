@@ -491,6 +491,7 @@ async function processRechargeJob(job) {
       operator,
       circle,
       amount,
+      preferred_vendor_id: job.data.preferred_vendor_id || null,
       target_vendor_id: resolvedTargetVendorId,
     });
 
