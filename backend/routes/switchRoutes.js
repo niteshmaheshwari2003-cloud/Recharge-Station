@@ -10,6 +10,7 @@ const {
   getAutoSwitchHighestMarginSetting,
   setAutoSwitchHighestMarginSetting,
   getUnacknowledgedMarginDropCount,
+  invalidateLiveOpStatsCache,
   updateVendorLiveMargin,
   syncVendorMarginsFromApi,
 } = require('../services/vendorMarginService');
@@ -96,6 +97,7 @@ router.put('/switches/global', async (req, res) => {
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
       [nextEnabled ? '1' : '0']
     );
+    await invalidateLiveOpStatsCache();
 
     return res.status(200).json({
       status: 'OK',
@@ -233,6 +235,8 @@ router.put('/switches/operator/:code', async (req, res) => {
        LIMIT 1`,
       [operatorCode]
     );
+
+    await invalidateLiveOpStatsCache(operatorCode);
 
     return res.status(200).json({
       status: 'OK',
@@ -642,6 +646,8 @@ router.post('/vendor-margins/reset-cooldown', async (req, res) => {
        LIMIT 1`,
       [vendorId, operatorCode]
     );
+
+    await invalidateLiveOpStatsCache(operatorCode);
 
     return res.status(200).json({
       status: 'OK',

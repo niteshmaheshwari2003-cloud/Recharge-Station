@@ -46,10 +46,14 @@ async function ensureDispatchColumns() {
       await pool.execute(
         'ALTER TABLE transactions ADD COLUMN client_txn_id VARCHAR(100) NULL AFTER user_req_id'
       );
-      await pool
-        .execute('CREATE INDEX idx_txn_user_client_id ON transactions (user_id, client_txn_id)')
-        .catch(() => {});
     }
+    await pool
+      .execute('CREATE UNIQUE INDEX uq_txn_user_client_id ON transactions (user_id, client_txn_id)')
+      .catch(async () => {
+        await pool
+          .execute('CREATE INDEX idx_txn_user_client_id ON transactions (user_id, client_txn_id)')
+          .catch(() => {});
+      });
 
     const marginAlters = [];
     if (!existing.has('vendor_margin')) {

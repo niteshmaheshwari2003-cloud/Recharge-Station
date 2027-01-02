@@ -9,7 +9,10 @@ const {
   findMatchingActiveStock,
   normalizeOperator,
 } = require('../services/stockService');
-const { getUserLiveOperatorStats } = require('../services/vendorMarginService');
+const {
+  getUserLiveOperatorStats,
+  invalidateLiveOpStatsCache,
+} = require('../services/vendorMarginService');
 
 const router = express.Router();
 
@@ -188,6 +191,7 @@ router.post('/admin/stocks', verifyToken, requireAdmin, async (req, res) => {
     ]);
     const createdStock = serializeStockRow(rows[0]);
     emitStockUpdated({ action: 'created', stock: createdStock }).catch(() => {});
+    await invalidateLiveOpStatsCache(createdStock.operator);
     emitMarginUpdated({
       source: 'stock',
       operator: createdStock.operator,
@@ -249,6 +253,7 @@ router.put('/admin/stocks/:id', verifyToken, requireAdmin, async (req, res) => {
     ]);
     const updatedStock = serializeStockRow(updatedRows[0]);
     emitStockUpdated({ action: 'updated', stock: updatedStock }).catch(() => {});
+    await invalidateLiveOpStatsCache(updatedStock.operator);
     emitMarginUpdated({
       source: 'stock',
       operator: updatedStock.operator,
@@ -314,6 +319,7 @@ async function handleStockBalanceUpdate(req, res) {
 
     const updatedStock = serializeStockRow(updated[0]);
     emitStockUpdated({ action: 'balance_updated', stock: updatedStock }).catch(() => {});
+    await invalidateLiveOpStatsCache(updatedStock.operator);
 
     return res.status(200).json({
       status: 'OK',
@@ -351,6 +357,7 @@ router.delete('/admin/stocks/:id', verifyToken, requireAdmin, async (req, res) =
       return res.status(404).json({ status: 'ERROR', message: 'Stock row not found' });
     }
     emitStockUpdated({ action: 'deleted', deleted_id: id }).catch(() => {});
+    await invalidateLiveOpStatsCache();
     return res.status(200).json({ status: 'OK', deleted_id: id });
   } catch (err) {
     console.error('Admin stock delete error:', err);

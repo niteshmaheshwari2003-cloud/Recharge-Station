@@ -15,7 +15,10 @@ const {
 } = require('../services/vendorService');
 const { executeDynamicVendorHttp } = require('../services/vendorExecutionService');
 const { emitStockUpdated } = require('../services/socketService');
-const { ensureVendorMarginProtectionSchema } = require('../services/vendorMarginService');
+const {
+  ensureVendorMarginProtectionSchema,
+  invalidateLiveOpStatsCache,
+} = require('../services/vendorMarginService');
 
 const router = express.Router();
 
@@ -657,6 +660,7 @@ router.post('/', async (req, res) => {
     const savedUrls = await getVendorUrlsForVendor(rows[0]);
     const formattedVendor = formatVendor(rows[0], savedUrls);
     emitStockUpdated({ action: 'vendor_created', vendor_id: formattedVendor.id }).catch(() => {});
+    await invalidateLiveOpStatsCache();
 
     return res.status(201).json({
       status: 'OK',
@@ -952,6 +956,7 @@ router.put('/:id', async (req, res) => {
     const savedUrls = await getVendorUrlsForVendor(updatedRows[0]);
     const formattedVendor = formatVendor(updatedRows[0], savedUrls);
     emitStockUpdated({ action: 'vendor_updated', vendor_id: formattedVendor.id }).catch(() => {});
+    await invalidateLiveOpStatsCache();
 
     return res.status(200).json({
       status: 'OK',
@@ -1059,6 +1064,7 @@ router.post('/:id/txn', async (req, res) => {
 
     const formattedVendor = formatVendor(updatedVendorRows[0]);
     emitStockUpdated({ action: 'vendor_balance_updated', vendor_id: vendorId, txn_type: txnType }).catch(() => {});
+    await invalidateLiveOpStatsCache();
 
     return res.status(200).json({
       status: 'OK',
@@ -1141,6 +1147,7 @@ router.post('/:id/refresh-balance', async (req, res) => {
     );
     const formatted = formatVendor(updatedRows[0]);
     emitStockUpdated({ action: 'vendor_balance_refreshed', vendor_id: vendorId }).catch(() => {});
+    await invalidateLiveOpStatsCache();
 
     return res.status(200).json({
       status: 'OK',
@@ -1326,6 +1333,7 @@ router.delete('/:id', async (req, res) => {
         .catch(() => {});
 
       emitStockUpdated({ action: 'vendor_archived', vendor_id: vendorId }).catch(() => {});
+      await invalidateLiveOpStatsCache();
 
       return res.status(200).json({
         status: 'OK',
@@ -1338,6 +1346,7 @@ router.delete('/:id', async (req, res) => {
 
     await pool.execute('DELETE FROM vendors WHERE id = ?', [vendorId]);
     emitStockUpdated({ action: 'vendor_deleted', vendor_id: vendorId }).catch(() => {});
+    await invalidateLiveOpStatsCache();
 
     return res.status(200).json({
       status: 'OK',

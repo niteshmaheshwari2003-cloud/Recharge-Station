@@ -166,7 +166,6 @@ CREATE TABLE IF NOT EXISTS transactions (
   op_txn_id VARCHAR(64) NULL,
   user_req_id VARCHAR(64) NULL,
   client_txn_id VARCHAR(100) NULL,
-  INDEX idx_txn_user_client_id (user_id, client_txn_id),
   status_check_count INT NOT NULL DEFAULT 0,
   last_status_check_at DATETIME NULL,
   manual_review_required TINYINT(1) NOT NULL DEFAULT 0,
@@ -200,6 +199,7 @@ CREATE TABLE IF NOT EXISTS transactions (
   INDEX idx_user_created (user_id, created_at),
   INDEX idx_txn_vendor (vendor_id),
   INDEX idx_txn_circle (circle),
+  UNIQUE KEY uq_txn_user_client_id (user_id, client_txn_id),
   CONSTRAINT fk_transactions_user FOREIGN KEY (user_id) REFERENCES users(id),
   CONSTRAINT fk_transactions_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { connection } = require('../config/queue');
 const {
   PLATFORM_SPREAD_PERCENT,
   parseFloatMargin,
@@ -10,7 +11,72 @@ const {
 } = require('./stockService');
 const { emitStockUpdated, emitMarginUpdated, emitAdminNavCounts } = require('./socketService');
 
+const LIVE_OP_STATS_TTL_SECONDS = 8;
+const ROLE_SPREAD_TTL_SECONDS = 60;
+const LIVE_OP_CACHE_PREFIX = 'live_op_stats:';
+
 let marginSchemaPromise = null;
+
+async function safeRedisGet(key) {
+  try {
+    if (!connection || connection.status !== 'ready') return null;
+    return await connection.get(key);
+  } catch {
+    return null;
+  }
+}
+
+async function safeRedisSetEx(key, ttlSeconds, value) {
+  try {
+    if (!connection || connection.status !== 'ready') return false;
+    await connection.set(key, value, 'EX', ttlSeconds);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Invalidate Redis live operator margin/stock caches (for one operator or all).
+ * Gracefully no-ops if Redis is offline.
+ */
+async function invalidateLiveOpStatsCache(operatorIds = null) {
+  try {
+    if (!connection || connection.status !== 'ready') return;
+    if (operatorIds) {
+      const list = Array.isArray(operatorIds) ? operatorIds : [operatorIds];
+      const keys = list
+        .map((op) => normalizeOperator(op))
+        .filter(Boolean)
+        .map((op) => `${LIVE_OP_CACHE_PREFIX}${op}`);
+      if (keys.length > 0) {
+        await connection.del(...keys);
+      }
+      return;
+    }
+    const keys = await connection.keys(`${LIVE_OP_CACHE_PREFIX}*`).catch(() => []);
+    if (Array.isArray(keys) && keys.length > 0) {
+      await connection.del(...keys);
+    }
+  } catch (err) {
+    console.warn('[VendorMargin] Redis cache invalidation warning:', err.message);
+  }
+}
+
+async function getCachedRoleSpread(userId = null) {
+  const uid = Number(userId);
+  const key = Number.isInteger(uid) && uid > 0 ? `role_spread:${uid}` : 'role_spread:default';
+  const cached = await safeRedisGet(key);
+  if (cached !== null && cached !== undefined) {
+    const parsed = Number.parseFloat(cached);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  const spread = PLATFORM_SPREAD_PERCENT;
+  await safeRedisSetEx(key, ROLE_SPREAD_TTL_SECONDS, String(spread));
+  return spread;
+}
 
 /**
  * Compute usable vendor balance in INR from vendor balance columns.
@@ -434,6 +500,8 @@ async function updateVendorLiveMargin({
     user_margin: nextUserMargin,
   }).catch(() => {});
 
+  await invalidateLiveOpStatsCache(op);
+
   if (isDrop) {
     emitAdminNavCounts().catch(() => {});
   }
@@ -698,8 +766,24 @@ const STANDARD_OPERATORS = [
   'SUN_DIRECT',
 ];
 
+async function getHighestActiveVendorMargin(operatorId, amount = 0, executor = pool) {
+  const stats = await getUserLiveOperatorStats({
+    userId: null,
+    operatorId,
+    amount,
+    executor,
+  });
+  return {
+    highest_vendor_margin: stats.highest_vendor_margin,
+    available_stock: stats.available_stock,
+    admin_status: stats.admin_status,
+    best_vendor: stats.best_vendor,
+  };
+}
+
 /**
  * SINGLE SOURCE OF TRUTH for a user's live operator margin, available stock, and admin status.
+ * Uses Redis cache (`live_op_stats:${op}`, 8s TTL) with graceful fallback to MySQL if Redis is down.
  * Platform spread (`role_spread = 1.0%`) is subtracted ONCE here — never anywhere else on top.
  */
 async function getUserLiveOperatorStats({
@@ -707,6 +791,7 @@ async function getUserLiveOperatorStats({
   operatorId,
   amount = 0,
   executor = pool,
+  bypassCache = false,
 }) {
   await ensureVendorMarginProtectionSchema();
   await ensureOperatorStocksSetup();
@@ -726,99 +811,161 @@ async function getUserLiveOperatorStats({
       max_amount: 5000,
       best_vendor: null,
       insufficient_vendor_balance: false,
+      from_cache: false,
     };
   }
 
-  const [vendorRes, [liveCircleMaxRows], [switchRows], [stockAggRows]] = await Promise.all([
-    getHighestMarginHealthyVendors({
-      operator: op,
-      circle: 'ALL',
-      amount: Number(amount || 0),
-      executor,
-    }),
-    executor
-      .execute(
-        `SELECT COALESCE(MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)), 0) AS max_vendor_margin
-         FROM vendors v
-         LEFT JOIN vendor_operator_margins vom
-           ON vom.vendor_id = v.id AND UPPER(TRIM(vom.operator_code)) = ?
-         LEFT JOIN vendor_live_margins vlm
-           ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = ?
-         WHERE v.is_active = 1
-           AND COALESCE(v.is_deleted, 0) = 0
-           AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
-           AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())`,
-        [op, op]
-      )
-      .catch(() => [[{ max_vendor_margin: 0 }]]),
-    executor
-      .execute(
-        'SELECT is_enabled FROM operator_switches WHERE UPPER(TRIM(operator_code)) = ? LIMIT 1',
-        [op]
-      )
-      .catch(() => [[]]),
-    executor
-      .execute(
-        `SELECT COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS total_stock,
-                COALESCE(MAX(margin_percent), 0) AS max_stock_margin,
-                MIN(min_amount) AS min_amount,
-                MAX(max_amount) AS max_amount
-         FROM operator_stocks
-         WHERE UPPER(TRIM(operator)) = ? AND status = 'ACTIVE'`,
-        [op]
-      )
-      .catch(() => [[]]),
-  ]);
+  const numericAmount = Number(amount || 0);
+  const roleSpread = await getCachedRoleSpread(userId);
+  const cacheKey = `${LIVE_OP_CACHE_PREFIX}${op}`;
 
-  const candidates = vendorRes.candidates || [];
-  const bestVendor = candidates[0] || null;
-  const maxFundedVendorMargin = candidates.reduce(
+  // Use Redis cache when reading from default pool (skip inside active uncommitted write TX or bypassCache)
+  let baseData = null;
+  let fromCache = false;
+  if (!bypassCache && executor === pool) {
+    const cachedRaw = await safeRedisGet(cacheKey);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed && parsed.operator_id === op) {
+          baseData = parsed;
+          fromCache = true;
+        }
+      } catch {
+        baseData = null;
+      }
+    }
+  }
+
+  if (!baseData) {
+    const [vendorRes, [liveCircleMaxRows], [switchRows], [stockAggRows]] = await Promise.all([
+      getHighestMarginHealthyVendors({
+        operator: op,
+        circle: 'ALL',
+        amount: 0,
+        executor,
+      }),
+      executor
+        .execute(
+          `SELECT COALESCE(MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)), 0) AS max_vendor_margin
+           FROM vendors v
+           LEFT JOIN vendor_operator_margins vom
+             ON vom.vendor_id = v.id AND UPPER(TRIM(vom.operator_code)) = ?
+           LEFT JOIN vendor_live_margins vlm
+             ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = ?
+           WHERE v.is_active = 1
+             AND COALESCE(v.is_deleted, 0) = 0
+             AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
+             AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())`,
+          [op, op]
+        )
+        .catch(() => [[{ max_vendor_margin: 0 }]]),
+      executor
+        .execute(
+          'SELECT is_enabled FROM operator_switches WHERE UPPER(TRIM(operator_code)) = ? LIMIT 1',
+          [op]
+        )
+        .catch(() => [[]]),
+      executor
+        .execute(
+          `SELECT COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS total_stock,
+                  COALESCE(MAX(margin_percent), 0) AS max_stock_margin,
+                  MIN(min_amount) AS min_amount,
+                  MAX(max_amount) AS max_amount
+           FROM operator_stocks
+           WHERE UPPER(TRIM(operator)) = ? AND status = 'ACTIVE'`,
+          [op]
+        )
+        .catch(() => [[]]),
+    ]);
+
+    const candidates = (vendorRes.candidates || []).map((v) => ({
+      id: v.id,
+      name: v.name,
+      priority: v.priority,
+      vendor_margin: parseFloatMargin(v.vendor_margin),
+      usable_balance: Number(v.usable_balance || 0),
+      has_configured_bal:
+        Math.max(Number(v.v_bal_inr || 0), Number(v.balance_inr || 0), Number(v.vendor_balance || 0)) > 0 ||
+        Number(v.credit_bal || 0) > 0,
+    }));
+
+    const maxAnyVendorMargin = parseFloatMargin(liveCircleMaxRows[0]?.max_vendor_margin || 0);
+    const stockAgg = stockAggRows[0] || {};
+    const totalOpStock = Number(Number(stockAgg.total_stock || 0).toFixed(2));
+    const maxStockMargin = parseFloatMargin(stockAgg.max_stock_margin || 0);
+    const totalVendorBalance = Number(
+      candidates.reduce((sum, v) => sum + Math.max(0, Number(v.usable_balance || 0)), 0).toFixed(2)
+    );
+    const availableStock = totalOpStock > 0 ? totalOpStock : totalVendorBalance;
+    const isEnabled = switchRows.length > 0 ? Boolean(switchRows[0].is_enabled) : true;
+
+    baseData = {
+      operator_id: op,
+      operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
+      candidates,
+      max_any_vendor_margin: maxAnyVendorMargin,
+      max_stock_margin: maxStockMargin,
+      available_stock: availableStock,
+      admin_status: isEnabled ? 'Active' : 'Down',
+      is_enabled: isEnabled,
+      min_amount:
+        stockAgg.min_amount !== null && stockAgg.min_amount !== undefined
+          ? Number(stockAgg.min_amount)
+          : 10,
+      max_amount:
+        stockAgg.max_amount !== null && stockAgg.max_amount !== undefined
+          ? Number(stockAgg.max_amount)
+          : 5000,
+    };
+
+    if (!bypassCache) {
+      await safeRedisSetEx(cacheKey, LIVE_OP_STATS_TTL_SECONDS, JSON.stringify(baseData));
+    }
+  }
+
+  const allCandidates = baseData.candidates || [];
+  const hasAnyBalTracking = allCandidates.some((c) => c.has_configured_bal);
+  const fundedForAmount =
+    numericAmount > 0
+      ? allCandidates.filter((c) =>
+          c.has_configured_bal ? c.usable_balance >= numericAmount : !hasAnyBalTracking
+        )
+      : allCandidates;
+
+  const bestVendor = fundedForAmount[0] || null;
+  const maxFundedVendorMargin = fundedForAmount.reduce(
     (max, v) => Math.max(max, parseFloatMargin(v.vendor_margin)),
     0
   );
-  const maxAnyVendorMargin = parseFloatMargin(liveCircleMaxRows[0]?.max_vendor_margin || 0);
   const effectiveVendorMargin =
-    maxFundedVendorMargin > 0 ? maxFundedVendorMargin : maxAnyVendorMargin;
-
-  const stockAgg = stockAggRows[0] || {};
-  const totalOpStock = Number(Number(stockAgg.total_stock || 0).toFixed(2));
-  const maxStockMargin = parseFloatMargin(stockAgg.max_stock_margin || 0);
-  const totalVendorBalance = Number(
-    candidates.reduce((sum, v) => sum + Math.max(0, Number(v.usable_balance || 0)), 0).toFixed(2)
-  );
+    maxFundedVendorMargin > 0 ? maxFundedVendorMargin : Number(baseData.max_any_vendor_margin || 0);
 
   const highestActiveVendorMargin =
     effectiveVendorMargin > 0
       ? Number(effectiveVendorMargin.toFixed(4))
-      : Number(maxStockMargin.toFixed(4));
+      : Number(parseFloatMargin(baseData.max_stock_margin || 0).toFixed(4));
 
-  const roleSpread = PLATFORM_SPREAD_PERCENT;
   const availableMargin = Math.max(
     0,
     Number((highestActiveVendorMargin - roleSpread).toFixed(4))
   );
-  const availableStock = totalOpStock > 0 ? totalOpStock : totalVendorBalance;
-  const isEnabled = switchRows.length > 0 ? Boolean(switchRows[0].is_enabled) : true;
 
   return {
     operator_id: op,
-    operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
+    operator_name: baseData.operator_name,
     role_spread: roleSpread,
     highest_vendor_margin: highestActiveVendorMargin,
     available_margin: availableMargin,
-    available_stock: availableStock,
-    admin_status: isEnabled ? 'Active' : 'Down',
-    is_enabled: isEnabled,
-    min_amount:
-      stockAgg.min_amount !== null && stockAgg.min_amount !== undefined
-        ? Number(stockAgg.min_amount)
-        : 10,
-    max_amount:
-      stockAgg.max_amount !== null && stockAgg.max_amount !== undefined
-        ? Number(stockAgg.max_amount)
-        : 5000,
+    available_stock: Number(baseData.available_stock || 0),
+    admin_status: baseData.admin_status || 'Active',
+    is_enabled: Boolean(baseData.is_enabled),
+    min_amount: Number(baseData.min_amount ?? 10),
+    max_amount: Number(baseData.max_amount ?? 5000),
     best_vendor: bestVendor,
-    insufficient_vendor_balance: Boolean(vendorRes.insufficientBalance),
+    insufficient_vendor_balance:
+      numericAmount > 0 && allCandidates.length > 0 && fundedForAmount.length === 0,
+    from_cache: fromCache,
   };
 }
 
@@ -955,8 +1102,10 @@ const OPERATOR_DISPLAY_NAMES = {
 };
 
 /**
- * Evaluate active rule from user_required_margins (+ optional API override & legacy fallback)
- * for `(userId, operatorCode)`.
+ * Evaluate effective required margin using exact priority:
+ * Priority 1: `min_margin` / `req_margin` from incoming API request
+ * Priority 2: Active rule (`is_active = 1`) from `user_required_margins` for `(user_id, operator_id)`
+ * Priority 3: User's global default `required_margin` (default `0`)
  */
 async function evaluateUserRequiredMarginRule({
   userId,
@@ -982,6 +1131,7 @@ async function evaluateUserRequiredMarginRule({
   const uid = Number(userId);
   const op = normalizeOperator(operatorCode);
 
+  let activeRule = null;
   if (Number.isInteger(uid) && uid > 0 && op) {
     const [urmRows] = await executor.execute(
       `SELECT id, operator_id, margin_percent, is_active, fix_margin
@@ -991,35 +1141,55 @@ async function evaluateUserRequiredMarginRule({
       [uid, op]
     );
     if (urmRows.length > 0 && Number(urmRows[0].is_active) === 1) {
-      const ruleMargin = Number(parseFloatMargin(urmRows[0].margin_percent).toFixed(4));
-      return {
-        foundActiveRule: true,
+      activeRule = {
         ruleId: Number(urmRows[0].id),
-        requiredMargin: ruleMargin,
-        rawMarginText: String(Number(urmRows[0].margin_percent)),
+        marginPercent: Number(parseFloatMargin(urmRows[0].margin_percent).toFixed(4)),
         fixMargin: Boolean(urmRows[0].fix_margin),
-        overrideMinMargin: parsedOverride,
-        fallbackRequiredMargin: 0,
-        source: 'USER_REQUIRED_MARGINS',
       };
     }
   }
 
+  // Priority 1: Explicit request min_margin / req_margin
+  if (parsedOverride !== null) {
+    return {
+      effectiveRequiredMargin: parsedOverride,
+      foundActiveRule: Boolean(activeRule),
+      ruleId: activeRule?.ruleId || null,
+      requiredMargin: parsedOverride,
+      fixMargin: Boolean(activeRule?.fixMargin),
+      fixMarginPercent: activeRule ? activeRule.marginPercent : parsedOverride,
+      source: 'REQUEST_PARAM',
+    };
+  }
+
+  // Priority 2: Active operator rule in user_required_margins
+  if (activeRule) {
+    return {
+      effectiveRequiredMargin: activeRule.marginPercent,
+      foundActiveRule: true,
+      ruleId: activeRule.ruleId,
+      requiredMargin: activeRule.marginPercent,
+      fixMargin: activeRule.fixMargin,
+      fixMarginPercent: activeRule.marginPercent,
+      source: 'USER_REQUIRED_MARGINS',
+    };
+  }
+
+  // Priority 3: Legacy per-operator fallback or user's global default required_margin (0)
   const fallback = await getEffectiveUserRequiredMargin({
     userId: uid,
     operatorCode: op,
-    overrideMinMargin: parsedOverride,
+    overrideMinMargin: null,
     executor,
   });
 
   return {
+    effectiveRequiredMargin: fallback.effectiveRequiredMargin,
     foundActiveRule: false,
     ruleId: null,
     requiredMargin: fallback.effectiveRequiredMargin,
-    rawMarginText: String(fallback.effectiveRequiredMargin),
     fixMargin: false,
-    overrideMinMargin: parsedOverride,
-    fallbackRequiredMargin: fallback.effectiveRequiredMargin,
+    fixMarginPercent: fallback.effectiveRequiredMargin,
     source: fallback.source,
   };
 }
@@ -1215,6 +1385,8 @@ module.exports = {
   updateVendorLiveMargin,
   syncVendorMarginsFromApi,
   getHighestMarginHealthyVendors,
+  getHighestActiveVendorMargin,
+  invalidateLiveOpStatsCache,
   getUserLiveOperatorStats,
   getEffectiveUserRequiredMargin,
   evaluateUserRequiredMarginRule,
