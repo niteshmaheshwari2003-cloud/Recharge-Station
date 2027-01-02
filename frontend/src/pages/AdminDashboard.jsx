@@ -1054,6 +1054,33 @@ export default function AdminDashboard() {
     }
   }
 
+  async function handleToggleNewRecharge(targetUser) {
+    setSwitchSavingKey(`newrec-${targetUser.id}`);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.patch(`/admin/users/${targetUser.id}/toggle-new-recharge`, {
+        can_use_new_recharge: !(targetUser.can_use_new_recharge !== false),
+      });
+      const updatedFlag = Boolean(data.can_use_new_recharge);
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetUser.id ? { ...u, can_use_new_recharge: updatedFlag } : u
+        )
+      );
+      setBanner({
+        type: 'success',
+        text: data.message || `New Recharge ${updatedFlag ? 'enabled' : 'disabled'} for ${targetUser.name}.`,
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to toggle New Recharge access'),
+      });
+    } finally {
+      setSwitchSavingKey('');
+    }
+  }
+
   async function handleResetUser2FA(targetUser) {
     if (!window.confirm(`Reset 2FA for ${targetUser.name}?`)) return;
     setSwitchSavingKey(`reset2fa-${targetUser.id}`);
@@ -1244,6 +1271,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Email</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">API Key</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
+                    <th className="px-4 py-3 text-center font-semibold text-slate-600">New Recharge</th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">
                       Wallet Balance
                     </th>
@@ -1279,6 +1307,24 @@ export default function AdminDashboard() {
                             </span>
                           )}
                         </div>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={u.can_use_new_recharge !== false}
+                          disabled={switchSavingKey === `newrec-${u.id}`}
+                          onClick={() => handleToggleNewRecharge(u)}
+                          title="Toggle Web/Panel New Recharge access for this user"
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                            u.can_use_new_recharge !== false
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                          }`}
+                        >
+                          <span className="h-2.5 w-2.5 rounded-full bg-white" />
+                          <span>{u.can_use_new_recharge !== false ? 'On' : 'Off'}</span>
+                        </button>
                       </td>
                       <td
                         className={`px-4 py-3 text-right font-bold ${

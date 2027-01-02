@@ -92,7 +92,7 @@ const ADMIN_USER_SELECT_SQL = `
          u.state_id, u.address, u.pincode,
          u.role, u.role_id, r.name AS role_name,
          u.package_id, pkg.name AS package_name, u.package_plan,
-         u.is_active, u.is_locked, u.is_status_check, u.is_logout,
+         u.is_active, u.is_locked, u.is_status_check, u.is_logout, u.can_use_new_recharge,
          u.assigned_vendor_id, u.vendor_id,
          u.two_factor_enabled, u.email_otp_enabled,
          u.wallet_balance, u.block_amount, u.block_amt, u.credit_limit,
@@ -281,6 +281,12 @@ router.post('/users', async (req, res) => {
     const isStatusCheck =
       body.is_status_check === true || Number(body.is_status_check) === 1 ? 1 : 0;
     const isLogout = body.is_logout === true || Number(body.is_logout) === 1 ? 1 : 0;
+    const canUseNewRecharge =
+      body.can_use_new_recharge !== undefined
+        ? body.can_use_new_recharge === false || Number(body.can_use_new_recharge) === 0
+          ? 0
+          : 1
+        : 1;
     const isApiEnabled =
       body.is_api_enabled !== undefined
         ? body.is_api_enabled === true || Number(body.is_api_enabled) === 1
@@ -295,11 +301,11 @@ router.post('/users', async (req, res) => {
       `INSERT INTO users (
          name, email, phone, username, company_name, firm_name, gst_number, gst_type_id,
          state_id, address, pincode, password_hash, role, role_id, package_id, package_plan,
-         is_active, is_locked, is_status_check, is_logout, assigned_vendor_id, vendor_id,
+         is_active, is_locked, is_status_check, is_logout, can_use_new_recharge, assigned_vendor_id, vendor_id,
          block_amount, block_amt, credit_limit, kyc_status, wallet_balance, api_key,
          h_key, h_pass, recharge_callback_url, complaint_callback_url
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
       [
         name,
         email,
@@ -321,6 +327,7 @@ router.post('/users', async (req, res) => {
         isLocked,
         isStatusCheck,
         isLogout,
+        canUseNewRecharge,
         vendorId,
         vendorId,
         blockAmt,
@@ -542,6 +549,12 @@ router.put('/users/:id', async (req, res) => {
           ? 1
           : 0
         : Number(cur.is_logout || 0);
+    const canUseNewRecharge =
+      body.can_use_new_recharge !== undefined
+        ? body.can_use_new_recharge === true || Number(body.can_use_new_recharge) === 1
+          ? 1
+          : 0
+        : Number(cur.can_use_new_recharge ?? 1);
     const rawVendorVal =
       body.vendor_id !== undefined ? body.vendor_id : body.assigned_vendor_id;
     const assignedVendorId =
@@ -624,7 +637,7 @@ router.put('/users/:id', async (req, res) => {
            state_id = ?, address = ?, pincode = ?, password_hash = ?,
            role = ?, role_id = ?, package_id = ?, package_plan = ?,
            block_amount = ?, block_amt = ?, credit_limit = ?,
-           is_active = ?, is_locked = ?, is_status_check = ?, is_logout = ?,
+           is_active = ?, is_locked = ?, is_status_check = ?, is_logout = ?, can_use_new_recharge = ?,
            token_version = token_version + ?,
            assigned_vendor_id = ?, vendor_id = ?, api_key = ?,
            h_key = ?, h_pass = ?, recharge_callback_url = ?, complaint_callback_url = ?
@@ -653,6 +666,7 @@ router.put('/users/:id', async (req, res) => {
         isLocked,
         isStatusCheck,
         isLogout,
+        canUseNewRecharge,
         bumpToken,
         assignedVendorId,
         assignedVendorId,
@@ -699,6 +713,62 @@ router.put('/users/:id', async (req, res) => {
   } catch (err) {
     console.error('Admin update user error:', err);
     return res.status(500).json({ status: 'ERROR', message: err.message || 'Internal server error' });
+  }
+});
+
+router.patch('/users/:id/toggle-new-recharge', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const [existing] = await pool.execute(
+      'SELECT id, name, can_use_new_recharge FROM users WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
+      [targetUserId]
+    );
+    if (existing.length === 0) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'User not found' });
+    }
+
+    const current = Number(existing[0].can_use_new_recharge ?? 1) === 1;
+    let nextVal = !current;
+    if (req.body?.can_use_new_recharge !== undefined) {
+      nextVal =
+        req.body.can_use_new_recharge === true ||
+        req.body.can_use_new_recharge === 1 ||
+        req.body.can_use_new_recharge === '1' ||
+        req.body.can_use_new_recharge === 'true';
+    } else if (req.body?.enabled !== undefined) {
+      nextVal =
+        req.body.enabled === true ||
+        req.body.enabled === 1 ||
+        req.body.enabled === '1' ||
+        req.body.enabled === 'true';
+    }
+
+    await pool.execute('UPDATE users SET can_use_new_recharge = ? WHERE id = ?', [
+      nextVal ? 1 : 0,
+      targetUserId,
+    ]);
+
+    const [updatedRows] = await pool.execute(
+      `${ADMIN_USER_SELECT_SQL}
+       WHERE u.id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    return res.status(200).json({
+      status: 'OK',
+      can_use_new_recharge: nextVal,
+      message: `New Recharge ${nextVal ? 'ENABLED' : 'DISABLED'} for ${existing[0].name}.`,
+      user: formatAdminUserRecord(updatedRows[0]),
+    });
+  } catch (err) {
+    console.error('Toggle new recharge error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 

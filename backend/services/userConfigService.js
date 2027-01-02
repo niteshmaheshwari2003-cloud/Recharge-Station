@@ -89,6 +89,9 @@ async function ensureUserConfigSchema() {
       if (!existingUserCols.has('is_logout')) {
         userAlters.push('ADD COLUMN is_logout TINYINT(1) NOT NULL DEFAULT 0 AFTER is_status_check');
       }
+      if (!existingUserCols.has('can_use_new_recharge')) {
+        userAlters.push('ADD COLUMN can_use_new_recharge TINYINT(1) NOT NULL DEFAULT 1 AFTER is_logout');
+      }
       if (!existingUserCols.has('is_deleted')) {
         userAlters.push('ADD COLUMN is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_locked');
       }
@@ -209,6 +212,8 @@ function formatAdminUserRecord(row) {
     is_locked: Boolean(row.is_locked),
     is_status_check: Boolean(row.is_status_check),
     is_logout: Boolean(row.is_logout),
+    can_use_new_recharge:
+      row.can_use_new_recharge !== undefined ? Boolean(row.can_use_new_recharge) : true,
     assigned_vendor_id: effectiveVendorId,
     vendor_id: effectiveVendorId,
     two_factor_enabled: Boolean(row.two_factor_enabled),

@@ -66,6 +66,7 @@ function createInitialFormState(defaultRoles, defaultPackages) {
     is_locked: false,
     is_status_check: false,
     is_logout: false,
+    can_use_new_recharge: true,
     h_key: generateUuidClient(),
     h_pass: generateUuidClient(),
     recharge_callback_url: '',
@@ -178,6 +179,8 @@ export default function AdminUserFormPage({
           is_locked: Boolean(u.is_locked),
           is_status_check: Boolean(u.is_status_check),
           is_logout: Boolean(u.is_logout),
+          can_use_new_recharge:
+            u.can_use_new_recharge !== undefined ? Boolean(u.can_use_new_recharge) : true,
           h_key: u.h_key || generateUuidClient(),
           h_pass: u.h_pass || generateUuidClient(),
           recharge_callback_url: u.recharge_callback_url || u.callback_url || '',
@@ -277,6 +280,7 @@ export default function AdminUserFormPage({
       is_locked: form.is_locked ? 1 : 0,
       is_status_check: form.is_status_check ? 1 : 0,
       is_logout: form.is_logout ? 1 : 0,
+      can_use_new_recharge: form.can_use_new_recharge ? 1 : 0,
       h_key: form.h_key,
       h_pass: form.h_pass,
       recharge_callback_url: form.recharge_callback_url.trim(),
@@ -635,6 +639,7 @@ export default function AdminUserFormPage({
                   ['is_locked', 'IsLocked'],
                   ['is_status_check', 'IsStatusCheck'],
                   ['is_logout', 'IsLogout'],
+                  ['can_use_new_recharge', 'New Recharge (Web Panel)'],
                 ].map(([field, label]) => (
                   <label
                     key={field}

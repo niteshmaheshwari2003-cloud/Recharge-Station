@@ -31,6 +31,8 @@ function sanitizeUser(user, permMeta = null) {
     is_super_admin: Boolean(permMeta?.isSuperAdmin),
     permissions: permMeta?.permissions || null,
     is_active: Boolean(user.is_active),
+    can_use_new_recharge:
+      user.can_use_new_recharge !== undefined ? Boolean(user.can_use_new_recharge) : true,
     kyc_status: user.kyc_status || 'pending',
     kyc_rejection_reason: user.kyc_rejection_reason || null,
     token_version: Number(user.token_version || 1),
@@ -62,7 +64,7 @@ async function resolveTemp2faUser(tempToken) {
 
   const [rows] = await pool.execute(
     `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-            u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+            u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
             u.two_factor_enabled, u.two_factor_secret, u.two_factor_backup_codes,
             u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
      FROM users u
@@ -133,7 +135,7 @@ router.post('/register', async (req, res) => {
 
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
               u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
@@ -180,7 +182,7 @@ router.post('/login', async (req, res) => {
     await ensureRolesSchema();
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.is_deleted, u.kyc_status, u.kyc_rejection_reason,
+              u.is_active, u.is_deleted, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason,
               u.token_version, u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
@@ -647,7 +649,7 @@ router.get('/me', verifyToken, async (req, res) => {
     await ensureRolesSchema();
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
               u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id

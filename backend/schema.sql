@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_locked TINYINT(1) NOT NULL DEFAULT 0,
   is_status_check TINYINT(1) NOT NULL DEFAULT 0,
   is_logout TINYINT(1) NOT NULL DEFAULT 0,
+  can_use_new_recharge TINYINT(1) NOT NULL DEFAULT 1,
   assigned_vendor_id BIGINT UNSIGNED NULL,
   vendor_id BIGINT UNSIGNED NULL,
   h_key VARCHAR(128) NULL,

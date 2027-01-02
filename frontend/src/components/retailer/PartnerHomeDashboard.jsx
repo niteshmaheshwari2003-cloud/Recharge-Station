@@ -98,6 +98,7 @@ function StockOperatorBadge({ row }) {
 export default function PartnerHomeDashboard({
   refreshKey = 0,
   summary: externalSummary = null,
+  canUseNewRecharge = true,
   onNavigate,
   onBanner,
 }) {
@@ -278,13 +279,15 @@ export default function PartnerHomeDashboard({
           >
             + Add Money
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate?.('new-recharge')}
-            className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-800"
-          >
-            + New Recharge
-          </button>
+          {canUseNewRecharge && (
+            <button
+              type="button"
+              onClick={() => onNavigate?.('new-recharge')}
+              className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-800"
+            >
+              + New Recharge
+            </button>
+          )}
         </div>
       </div>
 

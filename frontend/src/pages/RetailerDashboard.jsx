@@ -244,11 +244,15 @@ export default function RetailerDashboard() {
   );
 
   const pendingFundRequestsCount = Number(summaryData?.pendingFundRequests || 0);
+  const canUseNewRecharge =
+    user?.can_use_new_recharge !== undefined ? Boolean(user.can_use_new_recharge) : true;
 
   const partnerNavGroups = useMemo(
     () => [
       { id: 'recharge', label: 'Home', icon: 'home' },
-      { id: 'new-recharge', label: 'New Recharge', icon: 'recharge' },
+      ...(canUseNewRecharge
+        ? [{ id: 'new-recharge', label: 'New Recharge', icon: 'recharge' }]
+        : []),
       { id: 'search-transaction', label: 'Search Transaction', icon: 'search' },
       {
         id: 'reports-menu',
@@ -291,7 +295,7 @@ export default function RetailerDashboard() {
       },
       { id: 'api-settings', label: 'Docs', icon: 'docs' },
     ],
-    [pendingComplaintsCount, pendingTransactionsCount, pendingFundRequestsCount, logout]
+    [pendingComplaintsCount, pendingTransactionsCount, pendingFundRequestsCount, canUseNewRecharge, logout]
   );
 
   async function handleRaiseComplaint(e) {
@@ -364,24 +368,45 @@ export default function RetailerDashboard() {
         <PartnerHomeDashboard
           refreshKey={walletRefreshKey}
           summary={summaryData}
+          canUseNewRecharge={canUseNewRecharge}
           onNavigate={handleTabChange}
           onBanner={setBanner}
         />
       )}
 
-      {activeTab === 'new-recharge' && (
-        <PartnerNewRechargeSection
-          transactions={transactions}
-          onRechargeSuccess={async () => {
-            await loadData(true);
-            setTimeout(() => {
-              loadData(true);
-            }, 2500);
-          }}
-          onNavigate={handleTabChange}
-          onBanner={setBanner}
-        />
-      )}
+      {activeTab === 'new-recharge' &&
+        (canUseNewRecharge ? (
+          <PartnerNewRechargeSection
+            transactions={transactions}
+            onRechargeSuccess={async () => {
+              await loadData(true);
+              setTimeout(() => {
+                loadData(true);
+              }, 2500);
+            }}
+            onNavigate={handleTabChange}
+            onBanner={setBanner}
+          />
+        ) : (
+          <div className="rounded-2xl bg-white border border-amber-200 shadow-sm p-8 text-center space-y-3">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-amber-700 font-extrabold text-lg">
+              !
+            </div>
+            <h2 className="text-base font-bold text-slate-900">New Recharge Disabled</h2>
+            <p className="text-sm text-slate-600">
+              New Recharge is disabled for your account. Please contact Admin.
+            </p>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => handleTabChange('recharge')}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800"
+              >
+                Back to Dashboard
+              </button>
+            </div>
+          </div>
+        ))}
 
       {activeTab === 'complaints' && (
         <RetailerTransactionsHubSection
