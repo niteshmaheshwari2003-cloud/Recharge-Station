@@ -20,6 +20,7 @@ import LiveStockSection from '../components/LiveStockSection';
 import PartnerKycPage from '../components/retailer/PartnerKycPage';
 import PartnerSearchTransactionSection from '../components/retailer/PartnerSearchTransactionSection';
 import PartnerNewRechargeSection from '../components/retailer/PartnerNewRechargeSection';
+import MarginSettingsSection from '../components/retailer/MarginSettingsSection';
 import { formatINR, getApiErrorMessage } from '../utils/formatters';
 
 const RETAILER_PATH_BY_TAB = {
@@ -34,6 +35,7 @@ const RETAILER_PATH_BY_TAB = {
   funds: '/user/funds',
   invoices: '/user/reports/invoices',
   'stocks-live': '/user/stocks',
+  'margin-settings': '/user/margin-settings',
   'api-settings': '/user/api-settings',
   alerts: '/user/alerts',
   security: '/user/security',
@@ -273,11 +275,13 @@ export default function RetailerDashboard() {
         badge: pendingFundRequestsCount,
       },
       { id: 'stocks-live', label: 'Live Stock', icon: 'data' },
+      { id: 'margin-settings', label: 'Margin Settings', icon: 'setting' },
       {
         id: 'setting-menu',
         label: 'Setting',
         icon: 'setting',
         items: [
+          { id: 'margin-settings', label: 'Margin Settings' },
           { id: 'invoices', label: 'GST Invoices & Receipts' },
           { id: 'alerts', label: 'Profile / WhatsApp Alerts' },
           { id: 'security', label: 'Security / 2FA' },
@@ -421,6 +425,8 @@ export default function RetailerDashboard() {
       {activeTab === 'funds' && <RetailerFundsSection onBanner={setBanner} />}
 
       {activeTab === 'stocks-live' && <LiveStockSection isAdmin={false} onBanner={setBanner} />}
+
+      {activeTab === 'margin-settings' && <MarginSettingsSection onBanner={setBanner} />}
 
       {activeTab === 'report-commission' && (
         <RetailerCommissionReportSection onBanner={setBanner} />

@@ -94,6 +94,8 @@ app.use('/api/v1/retailer', retailerReportRoutes);
 app.use('/api/retailer', retailerReportRoutes);
 app.use('/api/v1/partner', retailerReportRoutes);
 app.use('/api/partner', retailerReportRoutes);
+app.use('/api/v1/user', retailerReportRoutes);
+app.use('/api/user', retailerReportRoutes);
 app.use('/api/v1/admin', analyticsRoutes);
 app.use('/api/v1/admin', switchRoutes);
 app.use('/api/admin', switchRoutes);

@@ -1520,24 +1520,40 @@ router.get('/dashboard-summary', async (req, res) => {
 // ============================================================================
 // 7. USER REQUIRED MARGIN SETTINGS (DEFAULT & PER-OPERATOR)
 // ============================================================================
-router.get('/required-margins', async (req, res) => {
+async function handleGetMarginSettings(req, res) {
   try {
     const profile = await getUserRequiredMarginProfile(req.user.id);
     return res.status(200).json({
       status: 'OK',
+      global_required_margin: profile.default_required_margin,
       ...profile,
     });
   } catch (err) {
-    console.error('Get required margins error:', err);
+    console.error('Get margin settings error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
-});
+}
 
-router.put('/required-margins', async (req, res) => {
+async function handlePutMarginSettings(req, res) {
   try {
     const defaultRequiredMargin =
-      req.body?.default_required_margin ?? req.body?.required_margin;
-    const operators = Array.isArray(req.body?.operators) ? req.body.operators : [];
+      req.body?.global_required_margin ??
+      req.body?.default_required_margin ??
+      req.body?.required_margin;
+    let operators = Array.isArray(req.body?.operators) ? req.body.operators : [];
+    if (
+      operators.length === 0 &&
+      typeof req.body?.operator_code === 'string' &&
+      req.body.operator_code.trim() !== ''
+    ) {
+      operators = [
+        {
+          operator_code: req.body.operator_code,
+          required_margin: req.body.operator_required_margin ?? req.body.required_margin,
+        },
+      ];
+    }
+
     const profile = await updateUserRequiredMarginProfile({
       userId: req.user.id,
       defaultRequiredMargin,
@@ -1546,15 +1562,21 @@ router.put('/required-margins', async (req, res) => {
     return res.status(200).json({
       status: 'OK',
       message: 'Required margin settings saved.',
+      global_required_margin: profile.default_required_margin,
       ...profile,
     });
   } catch (err) {
     if (err.message && err.message.includes('between 0 and 100')) {
       return res.status(400).json({ status: 'ERROR', message: err.message });
     }
-    console.error('Update required margins error:', err);
+    console.error('Update margin settings error:', err);
     return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
-});
+}
+
+router.get('/required-margins', handleGetMarginSettings);
+router.put('/required-margins', handlePutMarginSettings);
+router.get('/margin-settings', handleGetMarginSettings);
+router.put('/margin-settings', handlePutMarginSettings);
 
 module.exports = router;
