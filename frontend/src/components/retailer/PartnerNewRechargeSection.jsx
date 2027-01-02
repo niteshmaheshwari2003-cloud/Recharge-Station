@@ -170,23 +170,33 @@ export default function PartnerNewRechargeSection({
   }, [amount]);
 
   const marginPercent = useMemo(() => {
+    if (matchedStock && matchedStock.user_margin !== undefined && matchedStock.user_margin !== null) {
+      const um = Number.parseFloat(matchedStock.user_margin);
+      return Number.isFinite(um) && um > 0 ? um : 0;
+    }
+    if (matchedStock && matchedStock.margin_percent !== undefined && matchedStock.margin_percent !== null) {
+      const mp = Number.parseFloat(matchedStock.margin_percent);
+      return Number.isFinite(mp) && mp > 0 ? mp : 0;
+    }
     const upperOp = String(operator || '').toUpperCase();
-    if (marginsMap[upperOp] !== undefined) return marginsMap[upperOp];
-    if (DTH_CODES.has(upperOp) && marginsMap.DTH !== undefined) return marginsMap.DTH;
+    if (marginsMap[upperOp] !== undefined) return Number.parseFloat(marginsMap[upperOp]) || 0;
+    if (DTH_CODES.has(upperOp) && marginsMap.DTH !== undefined) {
+      return Number.parseFloat(marginsMap.DTH) || 0;
+    }
     return 0;
-  }, [operator, marginsMap]);
+  }, [matchedStock, operator, marginsMap]);
 
   const estimatedCommission = useMemo(
-    () => Math.round(numericAmount * (marginPercent / 100) * 100) / 100,
+    () => Number(((numericAmount * marginPercent) / 100).toFixed(4)),
     [numericAmount, marginPercent]
   );
 
   const estimatedNetDebit = useMemo(
-    () => Math.max(0, Math.round((numericAmount - estimatedCommission) * 100) / 100),
+    () => Math.max(0, Number((numericAmount - estimatedCommission).toFixed(4))),
     [numericAmount, estimatedCommission]
   );
 
-  const insufficientBalance = numericAmount > 0 && numericAmount > walletBalance;
+  const insufficientBalance = numericAmount > 0 && estimatedNetDebit > walletBalance;
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -547,9 +557,10 @@ export default function PartnerNewRechargeSection({
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-100 pt-3">
-            Wallet deducts the full recharge amount at submit; your{' '}
-            <strong>{marginPercent.toFixed(2)}%</strong> commission credits back automatically upon
-            SUCCESS (and full amount refunds automatically on FAILED).
+            Wallet deducts only <strong>₹{estimatedNetDebit.toFixed(4).replace(/\.?0+$/, '')}</strong>{' '}
+            (after your <strong>{marginPercent}%</strong> live margin of{' '}
+            <strong>₹{estimatedCommission.toFixed(4).replace(/\.?0+$/, '')}</strong>) and refunds
+            automatically if the recharge fails.
           </p>
         </div>
       </div>

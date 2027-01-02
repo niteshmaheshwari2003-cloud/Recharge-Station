@@ -5,6 +5,8 @@ const { checkAndSendLowBalanceAlert } = require('./whatsappService');
 const { acquireDuplicateGuard, releaseDuplicateGuard } = require('./dupGuard');
 const {
   StockValidationError,
+  parseFloatMargin,
+  calculateRechargeFinancials,
   reserveAndDeductStockInTx,
 } = require('./stockService');
 const { emitRechargeUpdated } = require('./socketService');
@@ -198,10 +200,38 @@ async function executeRechargeRequest({
       throw stockErr;
     }
 
+    let rawVendorMargin = parseFloatMargin(
+      stockReservation.vendor_margin ?? stockReservation.margin_percent
+    );
+    if (rawVendorMargin <= 0) {
+      const [vomRows] = await conn.execute(
+        `SELECT vom.vendor_margin_percent
+         FROM vendor_operator_margins vom
+         JOIN vendors v ON v.id = vom.vendor_id
+         WHERE v.is_active = 1 AND UPPER(vom.operator_code) = ?
+         ORDER BY v.priority ASC, v.id ASC
+         LIMIT 1`,
+        [operatorCode]
+      );
+      if (vomRows.length > 0) {
+        rawVendorMargin = parseFloatMargin(vomRows[0].vendor_margin_percent);
+      }
+    }
+
+    const financials = calculateRechargeFinancials(cleanAmount, rawVendorMargin);
+    const {
+      vendor_margin: vendorMargin,
+      user_margin: userMargin,
+      commission_amt: commissionAmt,
+      charged_amt: chargedAmt,
+      vendor_comm: vendorComm,
+      admin_profit: adminProfit,
+    } = financials;
+
     const minKeepBalance = Math.max(0, Number(blockAmount || 0)) - Math.max(0, Number(creditLimit || 0));
     const [updateResult] = await conn.execute(
       'UPDATE users SET wallet_balance = wallet_balance - ? WHERE id = ? AND (wallet_balance - ?) >= ?',
-      [cleanAmount, userId, cleanAmount, minKeepBalance]
+      [chargedAmt, userId, chargedAmt, minKeepBalance]
     );
 
     if (updateResult.affectedRows === 0) {
@@ -216,12 +246,19 @@ async function executeRechargeRequest({
     }
 
     const [userRows] = await conn.execute('SELECT wallet_balance FROM users WHERE id = ?', [userId]);
-    const closingBalance = Number(userRows[0].wallet_balance);
-    const openingBalance = Math.round((closingBalance + cleanAmount) * 100) / 100;
+    const closingBalance = Number(Number.parseFloat(userRows[0].wallet_balance || 0).toFixed(4));
+    const openingBalance = Number((closingBalance + chargedAmt).toFixed(4));
 
     await conn.execute(
-      `INSERT INTO transactions (txn_id, user_id, mobile, operator, circle, amount, net_debit, stock_id, status, req_time, our_txn_id, user_req_id, client_txn_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
+      `INSERT INTO transactions (
+         txn_id, user_id, mobile, operator, circle, amount,
+         vendor_margin, user_margin, commission_amt, charged_amt,
+         vendor_margin_percent, vendor_margin_amount,
+         retailer_comm_percent, retailer_comm_amount, net_profit_amount,
+         user_comm, vendor_comm, net_debit, admin_profit,
+         stock_id, status, req_time, our_txn_id, user_req_id, client_txn_id
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSING', NOW(), ?, ?, ?)`,
       [
         txnId,
         userId,
@@ -229,7 +266,19 @@ async function executeRechargeRequest({
         operatorCode,
         cleanCircle,
         cleanAmount,
-        cleanAmount,
+        vendorMargin,
+        userMargin,
+        commissionAmt,
+        chargedAmt,
+        vendorMargin,
+        vendorComm,
+        userMargin,
+        commissionAmt,
+        adminProfit,
+        commissionAmt,
+        vendorComm,
+        chargedAmt,
+        adminProfit,
         stockReservation.stock_id,
         ourTxnId,
         cleanUserReqId,
@@ -243,10 +292,10 @@ async function executeRechargeRequest({
       [
         userId,
         txnId,
-        cleanAmount,
+        chargedAmt,
         openingBalance,
         closingBalance,
-        `Recharge Debit: ${operatorCode} ${cleanMobile}`,
+        `Recharge Debit: ${operatorCode} ${cleanMobile} (Amt ₹${cleanAmount}, Margin ${userMargin}%)`,
       ]
     );
 
@@ -289,6 +338,9 @@ async function executeRechargeRequest({
       operator: operatorCode,
       circle: cleanCircle,
       amount: cleanAmount,
+      user_margin: userMargin,
+      commission_amt: commissionAmt,
+      charged_amt: chargedAmt,
       status: 'PROCESSING',
       closing_balance: closingBalance,
     };

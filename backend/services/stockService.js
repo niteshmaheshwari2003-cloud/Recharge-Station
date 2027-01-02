@@ -1,6 +1,35 @@
 const pool = require('../config/db');
 
 const LOW_STOCK_THRESHOLD = 5000;
+const PLATFORM_SPREAD_PERCENT = 1.0;
+
+function parseFloatMargin(value) {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function calculateUserMargin(vendorMargin) {
+  const vm = parseFloatMargin(vendorMargin);
+  return Math.max(0, Number((vm - PLATFORM_SPREAD_PERCENT).toFixed(4)));
+}
+
+function calculateRechargeFinancials(amount, vendorMargin) {
+  const cleanAmount = Number(Number.parseFloat(amount || 0).toFixed(4));
+  const vm = parseFloatMargin(vendorMargin);
+  const user_margin = calculateUserMargin(vm);
+  const commission_amt = Number(((cleanAmount * user_margin) / 100).toFixed(4));
+  const charged_amt = Number(Math.max(0, cleanAmount - commission_amt).toFixed(4));
+  const vendor_comm = Number(((cleanAmount * vm) / 100).toFixed(4));
+  const admin_profit = Number((vendor_comm - commission_amt).toFixed(4));
+  return {
+    vendor_margin: vm,
+    user_margin,
+    commission_amt,
+    charged_amt,
+    vendor_comm,
+    admin_profit,
+  };
+}
 
 const CIRCLE_ALIAS_GROUPS = [
   ['MP & CG', 'MADHYA PRADESH', 'MP', 'MADHYA PRADESH & CHHATTISGARH', 'MPCG'],
@@ -314,14 +343,19 @@ async function ensureOperatorStocksSetup() {
   return setupPromise;
 }
 
-function serializeStockRow(row) {
-  return {
+function serializeStockRow(row, options = {}) {
+  const { includeVendorMargin = false } = options;
+  const vendorMargin = Number(parseFloatMargin(row.margin_percent).toFixed(4));
+  const userMargin = calculateUserMargin(vendorMargin);
+
+  const serialized = {
     id: Number(row.id),
     operator: row.operator,
     circle: row.circle,
     gst_mode: row.gst_mode,
     type: row.type,
-    margin_percent: round2(row.margin_percent),
+    margin_percent: includeVendorMargin ? vendorMargin : userMargin,
+    user_margin: userMargin,
     available_stock: round2(row.available_stock),
     min_amount: Number(row.min_amount),
     max_amount: Number(row.max_amount),
@@ -330,6 +364,13 @@ function serializeStockRow(row) {
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+
+  if (includeVendorMargin) {
+    serialized.vendor_margin = vendorMargin;
+    serialized.platform_spread = PLATFORM_SPREAD_PERCENT;
+  }
+
+  return serialized;
 }
 
 function computeStockSummary(rows) {
@@ -354,7 +395,7 @@ function computeStockSummary(rows) {
   };
 }
 
-async function getFilteredStocks(filters = {}, { activeOnly = false } = {}) {
+async function getFilteredStocks(filters = {}, { activeOnly = false, includeVendorMargin = false } = {}) {
   await ensureOperatorStocksSetup();
 
   const conditions = [];
@@ -401,7 +442,7 @@ async function getFilteredStocks(filters = {}, { activeOnly = false } = {}) {
       : 'SELECT operator, circle, type FROM operator_stocks'
   );
 
-  const serialized = rows.map(serializeStockRow);
+  const serialized = rows.map((row) => serializeStockRow(row, { includeVendorMargin }));
   const summary = computeStockSummary(serialized);
 
   const options = {
@@ -450,7 +491,7 @@ async function findMatchingActiveStock({ operator, circle = null }) {
   );
 
   return {
-    ...serializeStockRow(best),
+    ...serializeStockRow(best, { includeVendorMargin: false }),
     matched_slots_count: preferredPool.length,
     combined_min_amount: minAllowed,
     combined_max_amount: maxAllowed,
@@ -565,7 +606,9 @@ async function reserveAndDeductStockInTx(conn, { operator, circle = null, amount
     circle: sufficientSlot.circle,
     gst_mode: sufficientSlot.gst_mode,
     type: sufficientSlot.type,
-    margin_percent: round2(sufficientSlot.margin_percent),
+    margin_percent: parseFloatMargin(sufficientSlot.margin_percent),
+    vendor_margin: parseFloatMargin(sufficientSlot.margin_percent),
+    user_margin: calculateUserMargin(sufficientSlot.margin_percent),
     available_stock_after: round2(Number(sufficientSlot.available_stock) - cleanAmount),
   };
 }
@@ -585,7 +628,11 @@ async function restoreStockInTx(conn, { stockId, amount }) {
 
 module.exports = {
   LOW_STOCK_THRESHOLD,
+  PLATFORM_SPREAD_PERCENT,
   StockValidationError,
+  parseFloatMargin,
+  calculateUserMargin,
+  calculateRechargeFinancials,
   ensureOperatorStocksSetup,
   normalizeOperator,
   normalizeCircleUpper,

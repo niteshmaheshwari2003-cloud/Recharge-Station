@@ -429,7 +429,15 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
                 <th className="px-4 py-3 text-left font-bold">Circles</th>
                 <th className="px-4 py-3 text-left font-bold">Gst</th>
                 <th className="px-4 py-3 text-left font-bold">Type</th>
-                <th className="px-4 py-3 text-right font-bold">Margin</th>
+                {isAdmin ? (
+                  <>
+                    <th className="px-4 py-3 text-right font-bold">Vendor Margin</th>
+                    <th className="px-4 py-3 text-right font-bold">Spread</th>
+                    <th className="px-4 py-3 text-right font-bold">User Margin</th>
+                  </>
+                ) : (
+                  <th className="px-4 py-3 text-right font-bold">Margin</th>
+                )}
                 <th className="px-4 py-3 text-right font-bold">Available Stock</th>
                 <th className="px-4 py-3 text-center font-bold">Amount</th>
                 {isAdmin && (
@@ -444,13 +452,13 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
             <tbody className="divide-y divide-slate-100 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={isAdmin ? 11 : 8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={isAdmin ? 13 : 8} className="px-4 py-8 text-center text-slate-500">
                     Loading live stock inventory...
                   </td>
                 </tr>
               ) : stocks.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 11 : 8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={isAdmin ? 13 : 8} className="px-4 py-8 text-center text-slate-500">
                     No stock rows found matching your filters.
                   </td>
                 </tr>
@@ -477,9 +485,28 @@ export default function LiveStockSection({ isAdmin = false, onBanner }) {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-700 font-medium">{row.type}</td>
-                    <td className="px-4 py-3 text-right font-bold text-indigo-700">
-                      {Number(row.margin_percent || 0).toFixed(2)}%
-                    </td>
+                    {isAdmin ? (
+                      <>
+                        <td className="px-4 py-3 text-right font-bold text-slate-700">
+                          {Number(Number.parseFloat(row.vendor_margin ?? row.margin_percent ?? 0).toFixed(4))}%
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold text-amber-700">
+                          {Number(Number.parseFloat(row.platform_spread ?? 1).toFixed(2))}%
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                          {Number(
+                            Number.parseFloat(
+                              row.user_margin ??
+                                Math.max(0, Number.parseFloat(row.margin_percent || 0) - 1)
+                            ).toFixed(4)
+                          )}%
+                        </td>
+                      </>
+                    ) : (
+                      <td className="px-4 py-3 text-right font-bold text-indigo-700">
+                        {Number(Number.parseFloat(row.user_margin ?? row.margin_percent ?? 0).toFixed(4))}%
+                      </td>
+                    )}
                     <td
                       className={`px-4 py-3 text-right font-extrabold ${
                         row.is_low_stock ? 'text-rose-600' : 'text-emerald-700'

@@ -244,23 +244,33 @@ function formatRechargeRow(row, options = {}) {
   const { includeLedgerBalances = false } = options;
   const amount = round2(row.amount);
   const rawComm =
-    Number(row.user_comm || 0) !== 0 ? Number(row.user_comm) : Number(row.retailer_comm_amount || 0);
+    Number.parseFloat(row.commission_amt || 0) !== 0
+      ? Number.parseFloat(row.commission_amt)
+      : Number.parseFloat(row.user_comm || 0) !== 0
+      ? Number.parseFloat(row.user_comm)
+      : Number.parseFloat(row.retailer_comm_amount || 0);
   const commission = round4(rawComm);
   const rawStatus = String(row.status || '').toUpperCase();
   const displayStatus = rawStatus === 'ACCEPTED' ? 'PENDING' : rawStatus || row.status;
 
-  const rawNetDebit = Number(row.net_debit || 0);
+  const rawChargedAmt = Number.parseFloat(row.charged_amt || 0);
+  const rawNetDebit = Number.parseFloat(row.net_debit || 0);
   const chargedAmount =
     rawStatus === 'FAILED'
       ? 0
+      : rawChargedAmt > 0
+      ? round4(rawChargedAmt)
       : rawNetDebit > 0 && (rawComm <= 0 || Math.abs(rawNetDebit - amount) > 0.0001)
       ? round4(rawNetDebit)
       : round4(Math.max(0, amount - rawComm));
 
-  const storedPct = Number(row.retailer_comm_percent || 0);
+  const storedUserMargin = Number.parseFloat(row.user_margin || 0);
+  const storedPct = Number.parseFloat(row.retailer_comm_percent || 0);
   const marginPercent =
-    storedPct > 0
-      ? round2(storedPct)
+    storedUserMargin > 0
+      ? Number(storedUserMargin.toFixed(4))
+      : storedPct > 0
+      ? Number(storedPct.toFixed(4))
       : amount > 0 && rawComm > 0
       ? round2((rawComm / amount) * 100)
       : 0;
@@ -419,6 +429,7 @@ router.get('/reports/recharges', async (req, res) => {
         `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
                 t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
                 t.user_comm, t.retailer_comm_amount, t.retailer_comm_percent, t.net_debit,
+                t.user_margin, t.commission_amt, t.charged_amt,
                 os.gst_mode AS stock_gst_mode, os.type AS stock_type,
                 (SELECT c.id
                  FROM complaints c

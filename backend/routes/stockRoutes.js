@@ -31,8 +31,8 @@ function parseStockPayload(body = {}, existing = null) {
       : existing?.type || 'Normal';
   const marginPercent =
     body.margin_percent !== undefined
-      ? Number(body.margin_percent)
-      : Number(existing?.margin_percent ?? 0);
+      ? Number.parseFloat(body.margin_percent)
+      : Number.parseFloat(existing?.margin_percent ?? 0);
   const availableStock =
     body.available_stock !== undefined
       ? Number(body.available_stock)
@@ -72,7 +72,7 @@ function parseStockPayload(body = {}, existing = null) {
       circle,
       gst_mode: gstMode,
       type,
-      margin_percent: Math.round(marginPercent * 100) / 100,
+      margin_percent: Number(marginPercent.toFixed(4)),
       available_stock: Math.round(availableStock * 100) / 100,
       min_amount: minAmount,
       max_amount: maxAmount,
@@ -92,7 +92,7 @@ router.get('/retailer/stocks', verifyToken, requireKycApproved, async (req, res)
         type: req.query.type,
         gst_mode: req.query.gst_mode,
       },
-      { activeOnly: true }
+      { activeOnly: true, includeVendorMargin: false }
     );
     return res.status(200).json({ status: 'OK', ...result });
   } catch (err) {
@@ -128,7 +128,7 @@ router.get('/admin/stocks', verifyToken, requireAdmin, async (req, res) => {
         gst_mode: req.query.gst_mode,
         status: req.query.status,
       },
-      { activeOnly: false }
+      { activeOnly: false, includeVendorMargin: true }
     );
     return res.status(200).json({ status: 'OK', ...result });
   } catch (err) {

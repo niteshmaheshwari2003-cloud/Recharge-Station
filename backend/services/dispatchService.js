@@ -51,6 +51,41 @@ async function ensureDispatchColumns() {
         .catch(() => {});
     }
 
+    const marginAlters = [];
+    if (!existing.has('vendor_margin')) {
+      marginAlters.push('ADD COLUMN vendor_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000 AFTER updated_by');
+    }
+    if (!existing.has('user_margin')) {
+      marginAlters.push('ADD COLUMN user_margin DECIMAL(8, 4) NOT NULL DEFAULT 0.0000 AFTER vendor_margin');
+    }
+    if (!existing.has('commission_amt')) {
+      marginAlters.push('ADD COLUMN commission_amt DECIMAL(15, 4) NOT NULL DEFAULT 0.0000 AFTER user_margin');
+    }
+    if (!existing.has('charged_amt')) {
+      marginAlters.push('ADD COLUMN charged_amt DECIMAL(15, 4) NOT NULL DEFAULT 0.0000 AFTER commission_amt');
+    }
+    if (marginAlters.length > 0) {
+      await pool.execute(`ALTER TABLE transactions ${marginAlters.join(', ')}`);
+    }
+
+    const netDebitCol = cols.find((c) => String(c.Field).toLowerCase() === 'net_debit');
+    if (netDebitCol && String(netDebitCol.Type || '').toLowerCase().includes(',2)')) {
+      await pool
+        .execute(
+          `ALTER TABLE transactions
+           MODIFY COLUMN vendor_margin_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN vendor_margin_amount DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN retailer_comm_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN retailer_comm_amount DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN net_profit_amount DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN user_comm DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN vendor_comm DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN net_debit DECIMAL(15, 4) NOT NULL DEFAULT 0.0000,
+           MODIFY COLUMN admin_profit DECIMAL(15, 4) NOT NULL DEFAULT 0.0000`
+        )
+        .catch(() => {});
+    }
+
     const statusCol = cols.find((c) => String(c.Field).toLowerCase() === 'status');
     const statusType = String(statusCol?.Type || '').toUpperCase();
     if (!statusType.includes("'PROCESSING'") || !statusType.includes("'INITIATED'")) {

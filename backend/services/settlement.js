@@ -1,7 +1,12 @@
 const pool = require('../config/db');
 const { scheduleUserCallback } = require('./userCallbackService');
 const { releaseDuplicateGuard } = require('./dupGuard');
-const { restoreStockInTx } = require('./stockService');
+const {
+  restoreStockInTx,
+  parseFloatMargin,
+  calculateUserMargin,
+  calculateRechargeFinancials,
+} = require('./stockService');
 const { emitRechargeUpdated } = require('./socketService');
 
 const VALID_FINAL_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING']);
@@ -33,7 +38,7 @@ async function creditUserWallet(
   conn,
   { userId, txnId = null, type, txnType = null, amount, remark = null }
 ) {
-  const cleanAmount = Math.round(Number(amount) * 100) / 100;
+  const cleanAmount = Number(Number.parseFloat(amount || 0).toFixed(4));
   if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
     return null;
   }
@@ -44,8 +49,8 @@ async function creditUserWallet(
   ]);
 
   const [userRows] = await conn.execute('SELECT wallet_balance FROM users WHERE id = ?', [userId]);
-  const closingBalance = Number(userRows[0].wallet_balance);
-  const openingBalance = Math.round((closingBalance - cleanAmount) * 100) / 100;
+  const closingBalance = Number(Number.parseFloat(userRows[0].wallet_balance || 0).toFixed(4));
+  const openingBalance = Number((closingBalance - cleanAmount).toFixed(4));
   const resolvedTxnType = resolveWalletTxnType(type, txnType, remark);
 
   await conn.execute(
@@ -153,7 +158,11 @@ async function finalizeTransaction(
     await conn.beginTransaction();
 
     const [txnRows] = await conn.execute(
-      'SELECT status, user_id, vendor_id, stock_id, mobile, operator, amount, vendor_margin_amount, op_ref_id, op_txn_id FROM transactions WHERE txn_id = ? FOR UPDATE',
+      `SELECT status, user_id, vendor_id, stock_id, mobile, operator, amount,
+              vendor_margin, user_margin, commission_amt, charged_amt,
+              net_debit, user_comm, retailer_comm_amount, vendor_margin_amount,
+              op_ref_id, op_txn_id
+       FROM transactions WHERE txn_id = ? FOR UPDATE`,
       [txnId]
     );
 
@@ -236,21 +245,35 @@ async function finalizeTransaction(
     let netProfitAmount = 0;
 
     if (finalStatus === 'FAILED') {
+      const storedCharged = Number.parseFloat(row.charged_amt || 0);
+      const storedNetDebit = Number.parseFloat(row.net_debit || 0);
+      const refundAmount =
+        storedCharged > 0
+          ? Number(storedCharged.toFixed(4))
+          : storedNetDebit > 0
+          ? Number(storedNetDebit.toFixed(4))
+          : Number(Number.parseFloat(row.amount || 0).toFixed(4));
+
       await creditUserWallet(conn, {
         userId: row.user_id,
         txnId,
         type: 'REFUND',
         txnType: 'RECHARGE_REFUND',
-        amount: row.amount,
+        amount: refundAmount,
         remark: `Recharge Failed Refund: ${row.operator} ${row.mobile} (${txnId})`,
       });
 
       await conn.execute(
         `UPDATE transactions
-         SET net_debit = 0.00,
-             user_comm = 0.00,
-             vendor_comm = 0.00,
-             admin_profit = 0.00
+         SET net_debit = 0.0000,
+             charged_amt = 0.0000,
+             commission_amt = 0.0000,
+             user_comm = 0.0000,
+             retailer_comm_amount = 0.0000,
+             vendor_comm = 0.0000,
+             vendor_margin_amount = 0.0000,
+             net_profit_amount = 0.0000,
+             admin_profit = 0.0000
          WHERE txn_id = ?`,
         [txnId]
       );
@@ -263,7 +286,7 @@ async function finalizeTransaction(
       if (row.status === 'SUCCESS' && effectiveVendorId) {
         const netVendorRefund = Math.max(
           0,
-          Math.round((Number(row.amount) - Number(row.vendor_margin_amount || 0)) * 100) / 100
+          Number((Number(row.amount) - Number(row.vendor_margin_amount || 0)).toFixed(4))
         );
         await recordVendorLedgerChange(conn, {
           vendorId: effectiveVendorId,
@@ -280,37 +303,34 @@ async function finalizeTransaction(
       }
 
       const effectiveVendorId = vendorId ?? row.vendor_id ?? null;
+      const amountVal = Number(Number.parseFloat(row.amount || 0).toFixed(4));
+      let effectiveVendorMargin = parseFloatMargin(row.vendor_margin);
 
       if (effectiveVendorId && operatorCode) {
         const [vMarginRows] = await conn.execute(
           'SELECT vendor_margin_percent FROM vendor_operator_margins WHERE vendor_id = ? AND operator_code = ? LIMIT 1',
           [effectiveVendorId, operatorCode]
         );
-        vendorMarginPercent =
-          vMarginRows.length > 0 ? Number(vMarginRows[0].vendor_margin_percent || 0) : 0;
-        vendorMarginAmount =
-          Math.round(Number(row.amount) * (vendorMarginPercent / 100) * 100) / 100;
+        const dbVendorPct =
+          vMarginRows.length > 0 ? parseFloatMargin(vMarginRows[0].vendor_margin_percent) : 0;
+        if (dbVendorPct > 0 && effectiveVendorMargin <= 0) {
+          effectiveVendorMargin = dbVendorPct;
+        }
       }
 
-      if (operatorCode) {
-        const isDthOp = ['TATASKY', 'DISHTV', 'D2H', 'AIRTEL_DTH', 'SUN_DIRECT'].includes(
-          operatorCode
-        );
-        const [marginRows] = await conn.execute(
-          isDthOp
-            ? `SELECT commission_percent
-               FROM operator_margins
-               WHERE operator_code IN (?, 'DTH')
-               ORDER BY CASE WHEN operator_code = ? THEN 0 ELSE 1 END
-               LIMIT 1`
-            : 'SELECT commission_percent FROM operator_margins WHERE operator_code = ? LIMIT 1',
-          isDthOp ? [operatorCode, operatorCode] : [operatorCode]
-        );
-        retailerCommPercent =
-          marginRows.length > 0 ? Number(marginRows[0].commission_percent || 0) : 0;
-        retailerCommAmount =
-          Math.round(Number(row.amount) * (retailerCommPercent / 100) * 100) / 100;
+      const alreadyDeductedCharged = Number.parseFloat(row.charged_amt || 0) > 0;
+      const calc = calculateRechargeFinancials(amountVal, effectiveVendorMargin);
 
+      vendorMarginPercent = effectiveVendorMargin;
+      vendorMarginAmount = calc.vendor_comm;
+
+      if (alreadyDeductedCharged) {
+        // User wallet was already debited strictly at charged_amt = amount - commission_amt at intake
+        retailerCommPercent = Number(Number.parseFloat(row.user_margin || 0).toFixed(4));
+        retailerCommAmount = Number(Number.parseFloat(row.commission_amt || 0).toFixed(4));
+      } else {
+        retailerCommPercent = calc.user_margin;
+        retailerCommAmount = calc.commission_amt;
         if (retailerCommAmount > 0) {
           await creditUserWallet(conn, {
             userId: row.user_id,
@@ -324,15 +344,18 @@ async function finalizeTransaction(
         }
       }
 
-      netProfitAmount = Math.round((vendorMarginAmount - retailerCommAmount) * 100) / 100;
-      const netDebitAmount = Math.max(
-        0,
-        Math.round((Number(row.amount) - retailerCommAmount) * 100) / 100
-      );
+      netProfitAmount = Number((vendorMarginAmount - retailerCommAmount).toFixed(4));
+      const netDebitAmount = alreadyDeductedCharged
+        ? Number(Number.parseFloat(row.charged_amt).toFixed(4))
+        : Number(Math.max(0, amountVal - retailerCommAmount).toFixed(4));
 
       await conn.execute(
         `UPDATE transactions
-         SET vendor_margin_percent = ?,
+         SET vendor_margin = ?,
+             user_margin = ?,
+             commission_amt = ?,
+             charged_amt = ?,
+             vendor_margin_percent = ?,
              vendor_margin_amount = ?,
              retailer_comm_percent = ?,
              retailer_comm_amount = ?,
@@ -343,6 +366,10 @@ async function finalizeTransaction(
              admin_profit = ?
          WHERE txn_id = ?`,
         [
+          vendorMarginPercent,
+          retailerCommPercent,
+          retailerCommAmount,
+          netDebitAmount,
           vendorMarginPercent,
           vendorMarginAmount,
           retailerCommPercent,
@@ -359,7 +386,7 @@ async function finalizeTransaction(
       if (effectiveVendorId) {
         const netVendorDebit = Math.max(
           0,
-          Math.round((Number(row.amount) - vendorMarginAmount) * 100) / 100
+          Number((amountVal - vendorMarginAmount).toFixed(4))
         );
         await recordVendorLedgerChange(conn, {
           vendorId: effectiveVendorId,
