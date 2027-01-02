@@ -19,7 +19,12 @@ const VALID_ENTITY_TYPES = new Set([
   'Pvt Ltd',
   'Individual',
 ]);
-const VALID_KYC_STATUSES = new Set(['pending', 'submitted', 'under_review', 'approved', 'rejected']);
+const VALID_KYC_STATUSES = new Set(['PENDING', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED']);
+
+function normalizeKycStatusUpper(value, fallback = 'PENDING') {
+  const s = String(value || fallback).trim().toUpperCase();
+  return VALID_KYC_STATUSES.has(s) ? s : fallback;
+}
 
 const KYC_DOCUMENT_FIELDS = {
   aadhaar_front: 'aadhaar_front_path',
@@ -48,7 +53,25 @@ async function ensureKycSchema() {
       const [statusCol] = await pool.query("SHOW COLUMNS FROM users LIKE 'kyc_status'");
       if (statusCol.length === 0) {
         await pool.query(
-          "ALTER TABLE users ADD COLUMN kyc_status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'pending' AFTER is_active"
+          "ALTER TABLE users ADD COLUMN kyc_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' AFTER is_active"
+        );
+      } else if (!String(statusCol[0].Type || '').toLowerCase().includes('varchar') || String(statusCol[0].Default || '') !== 'PENDING') {
+        await pool.query(
+          "ALTER TABLE users MODIFY COLUMN kyc_status VARCHAR(20) NOT NULL DEFAULT 'PENDING'"
+        );
+      }
+
+      const [acctStatusCol] = await pool.query("SHOW COLUMNS FROM users LIKE 'status'");
+      if (acctStatusCol.length === 0) {
+        await pool.query(
+          "ALTER TABLE users ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' AFTER is_active"
+        );
+      }
+
+      const [apiKeyCol] = await pool.query("SHOW COLUMNS FROM users LIKE 'api_key'");
+      if (apiKeyCol.length > 0 && String(apiKeyCol[0].Null || '').toUpperCase() === 'NO') {
+        await pool.query(
+          'ALTER TABLE users MODIFY COLUMN api_key VARCHAR(128) NULL DEFAULT NULL'
         );
       }
 
@@ -58,6 +81,10 @@ async function ensureKycSchema() {
           'ALTER TABLE users ADD COLUMN kyc_rejection_reason VARCHAR(500) NULL AFTER kyc_status'
         );
       }
+
+      await pool.query(
+        "UPDATE users SET kyc_status = UPPER(TRIM(kyc_status)) WHERE kyc_status IS NOT NULL AND kyc_status <> UPPER(TRIM(kyc_status))"
+      );
 
       await pool.query(`
         CREATE TABLE IF NOT EXISTS partner_kyc (
@@ -73,7 +100,7 @@ async function ensureKycSchema() {
           gst_number VARCHAR(30) NULL,
           gst_certificate_path VARCHAR(255) NULL,
           cancelled_cheque_path VARCHAR(255) NULL,
-          status ENUM('pending', 'submitted', 'approved', 'rejected') NOT NULL DEFAULT 'submitted',
+          status VARCHAR(20) NOT NULL DEFAULT 'SUBMITTED',
           rejection_reason VARCHAR(500) NULL,
           reviewed_by BIGINT UNSIGNED NULL,
           reviewed_at DATETIME NULL,
@@ -85,6 +112,16 @@ async function ensureKycSchema() {
           CONSTRAINT fk_partner_kyc_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+
+      const [pkStatusCol] = await pool.query("SHOW COLUMNS FROM partner_kyc LIKE 'status'");
+      if (pkStatusCol.length > 0 && !String(pkStatusCol[0].Type || '').toLowerCase().includes('varchar')) {
+        await pool.query(
+          "ALTER TABLE partner_kyc MODIFY COLUMN status VARCHAR(20) NOT NULL DEFAULT 'SUBMITTED'"
+        );
+      }
+      await pool.query(
+        "UPDATE partner_kyc SET status = UPPER(TRIM(status)) WHERE status IS NOT NULL AND status <> UPPER(TRIM(status))"
+      );
     } catch (err) {
       kycSchemaPromise = null;
       throw err;
@@ -190,7 +227,7 @@ function formatKycRecord(row) {
     aadhaar_number: row.aadhaar_number,
     pan_number: row.pan_number,
     gst_number: row.gst_number || null,
-    status: row.status,
+    status: normalizeKycStatusUpper(row.status, 'SUBMITTED'),
     rejection_reason: row.rejection_reason || null,
     reviewed_by: row.reviewed_by || null,
     reviewed_by_name: row.reviewed_by_name || null,
@@ -205,7 +242,7 @@ function formatKycRecord(row) {
 async function getKycStatusForUser(userId) {
   await ensureKycSchema();
   const [userRows] = await pool.execute(
-    'SELECT id, name, email, role, kyc_status, kyc_rejection_reason FROM users WHERE id = ? LIMIT 1',
+    'SELECT id, name, email, role, status, is_active, kyc_status, kyc_rejection_reason, api_key FROM users WHERE id = ? LIMIT 1',
     [userId]
   );
   if (userRows.length === 0) return null;
@@ -221,7 +258,10 @@ async function getKycStatusForUser(userId) {
 
   const user = userRows[0];
   return {
-    kyc_status: user.kyc_status || 'pending',
+    kyc_status: normalizeKycStatusUpper(user.kyc_status, 'PENDING'),
+    account_status: user.status || (user.is_active ? 'ACTIVE' : 'PAUSED'),
+    is_active: Boolean(user.is_active),
+    api_key: user.api_key || null,
     kyc_rejection_reason: user.kyc_rejection_reason || null,
     kyc: kycRows.length > 0 ? formatKycRecord(kycRows[0]) : null,
   };
@@ -324,7 +364,7 @@ async function submitPartnerKyc(userId, payload, filesByField) {
              gst_number = ?,
              gst_certificate_path = ?,
              cancelled_cheque_path = ?,
-             status = 'submitted',
+             status = 'SUBMITTED',
              rejection_reason = NULL,
              reviewed_by = NULL,
              reviewed_at = NULL,
@@ -350,7 +390,7 @@ async function submitPartnerKyc(userId, payload, filesByField) {
          (user_id, business_name, entity_type, aadhaar_number, aadhaar_front_path, aadhaar_back_path,
           pan_number, pan_card_path, gst_number, gst_certificate_path, cancelled_cheque_path,
           status, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', NOW())`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUBMITTED', NOW())`,
         [
           userId,
           businessName,
@@ -369,7 +409,7 @@ async function submitPartnerKyc(userId, payload, filesByField) {
 
     await conn.execute(
       `UPDATE users
-       SET kyc_status = 'submitted',
+       SET kyc_status = 'SUBMITTED',
            kyc_rejection_reason = NULL,
            company_name = COALESCE(NULLIF(company_name, ''), ?)
        WHERE id = ?`,
@@ -415,11 +455,11 @@ async function listAdminKycRequests(statusFilter) {
   await ensureKycSchema();
   const normalizedStatus =
     typeof statusFilter === 'string' && statusFilter.trim() !== ''
-      ? statusFilter.trim().toLowerCase()
+      ? statusFilter.trim().toUpperCase()
       : null;
 
   const effectiveStatusExpr =
-    "LOWER(COALESCE(NULLIF(TRIM(pk.status), ''), NULLIF(TRIM(u.kyc_status), ''), 'pending'))";
+    "UPPER(COALESCE(NULLIF(TRIM(pk.status), ''), NULLIF(TRIM(u.kyc_status), ''), 'PENDING'))";
   const hasUploadedDocsExpr = `(
     pk.id IS NOT NULL AND (
       NULLIF(TRIM(COALESCE(pk.aadhaar_front_path, '')), '') IS NOT NULL
@@ -428,22 +468,22 @@ async function listAdminKycRequests(statusFilter) {
     )
   )`;
   const isReviewPendingExpr = `(
-    ${effectiveStatusExpr} IN ('submitted', 'under_review')
-    OR (${effectiveStatusExpr} = 'pending' AND ${hasUploadedDocsExpr})
+    ${effectiveStatusExpr} IN ('SUBMITTED', 'UNDER_REVIEW')
+    OR (${effectiveStatusExpr} = 'PENDING' AND ${hasUploadedDocsExpr})
   )`;
 
-  let whereSql = `WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL)`;
+  let whereSql = `WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL) AND COALESCE(u.is_deleted, 0) = 0`;
   const params = [];
 
-  if (normalizedStatus === 'submitted' || normalizedStatus === 'under_review') {
+  if (normalizedStatus === 'SUBMITTED' || normalizedStatus === 'UNDER_REVIEW') {
     whereSql += ` AND ${isReviewPendingExpr}`;
-  } else if (normalizedStatus === 'pending') {
-    whereSql += ` AND ${effectiveStatusExpr} = 'pending' AND NOT ${hasUploadedDocsExpr}`;
-  } else if (normalizedStatus && normalizedStatus !== 'all' && VALID_KYC_STATUSES.has(normalizedStatus)) {
+  } else if (normalizedStatus === 'PENDING') {
+    whereSql += ` AND ${effectiveStatusExpr} = 'PENDING' AND NOT ${hasUploadedDocsExpr}`;
+  } else if (normalizedStatus && normalizedStatus !== 'ALL' && VALID_KYC_STATUSES.has(normalizedStatus)) {
     whereSql += ` AND ${effectiveStatusExpr} = ?`;
     params.push(normalizedStatus);
   } else {
-    whereSql += ` AND (${isReviewPendingExpr} OR ${effectiveStatusExpr} IN ('approved', 'rejected'))`;
+    whereSql += ` AND (${isReviewPendingExpr} OR ${effectiveStatusExpr} IN ('APPROVED', 'REJECTED'))`;
   }
 
   const [rows] = await pool.query(
@@ -465,8 +505,8 @@ async function listAdminKycRequests(statusFilter) {
      ORDER BY
        CASE
          WHEN ${isReviewPendingExpr} THEN 1
-         WHEN ${effectiveStatusExpr} = 'rejected' THEN 2
-         WHEN ${effectiveStatusExpr} = 'approved' THEN 3
+         WHEN ${effectiveStatusExpr} = 'REJECTED' THEN 2
+         WHEN ${effectiveStatusExpr} = 'APPROVED' THEN 3
          ELSE 4
        END,
        COALESCE(pk.submitted_at, pk.updated_at, pk.created_at, u.updated_at, u.created_at) DESC,
@@ -479,7 +519,7 @@ async function listAdminKycRequests(statusFilter) {
       const formatted = formatKycRecord(row);
       return {
         ...formatted,
-        status: row.effective_status || formatted.status,
+        status: normalizeKycStatusUpper(row.effective_status || formatted.status, 'SUBMITTED'),
       };
     }
     return {
@@ -494,7 +534,7 @@ async function listAdminKycRequests(statusFilter) {
       aadhaar_number: null,
       pan_number: null,
       gst_number: null,
-      status: row.effective_status || row.user_kyc_status || 'pending',
+      status: normalizeKycStatusUpper(row.effective_status || row.user_kyc_status, 'PENDING'),
       rejection_reason: row.user_rejection_reason || null,
       reviewed_by: null,
       reviewed_by_name: null,
@@ -507,12 +547,12 @@ async function listAdminKycRequests(statusFilter) {
   const [countRows] = await pool.query(
     `SELECT
        SUM(CASE WHEN ${isReviewPendingExpr} THEN 1 ELSE 0 END) AS submitted_count,
-       SUM(CASE WHEN ${effectiveStatusExpr} = 'approved' THEN 1 ELSE 0 END) AS approved_count,
-       SUM(CASE WHEN ${effectiveStatusExpr} = 'rejected' THEN 1 ELSE 0 END) AS rejected_count,
-       SUM(CASE WHEN ${effectiveStatusExpr} = 'pending' AND NOT ${hasUploadedDocsExpr} THEN 1 ELSE 0 END) AS pending_count
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'APPROVED' THEN 1 ELSE 0 END) AS approved_count,
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'REJECTED' THEN 1 ELSE 0 END) AS rejected_count,
+       SUM(CASE WHEN ${effectiveStatusExpr} = 'PENDING' AND NOT ${hasUploadedDocsExpr} THEN 1 ELSE 0 END) AS pending_count
      FROM users u
      LEFT JOIN partner_kyc pk ON pk.user_id = u.id
-     WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL)`
+     WHERE (u.role <> 'ADMIN' OR pk.id IS NOT NULL) AND COALESCE(u.is_deleted, 0) = 0`
   );
 
   return {
@@ -528,17 +568,17 @@ async function listAdminKycRequests(statusFilter) {
 
 async function reviewKycRequest({ targetId, adminUserId, status, rejectionReason }) {
   await ensureKycSchema();
-  const normalizedStatus = String(status || '').trim().toLowerCase();
-  if (normalizedStatus !== 'approved' && normalizedStatus !== 'rejected') {
+  const normalizedStatus = String(status || '').trim().toUpperCase();
+  if (normalizedStatus !== 'APPROVED' && normalizedStatus !== 'REJECTED') {
     return {
       ok: false,
       statusCode: 400,
-      message: 'Review status must be either approved or rejected',
+      message: 'Review status must be either APPROVED or REJECTED',
     };
   }
 
   const trimmedReason = String(rejectionReason || '').trim();
-  if (normalizedStatus === 'rejected' && !trimmedReason) {
+  if (normalizedStatus === 'REJECTED' && !trimmedReason) {
     return {
       ok: false,
       statusCode: 400,
@@ -555,36 +595,80 @@ async function reviewKycRequest({ targetId, adminUserId, status, rejectionReason
       'SELECT * FROM partner_kyc WHERE id = ? OR user_id = ? LIMIT 1 FOR UPDATE',
       [targetId, targetId]
     );
-    if (kycRows.length === 0) {
+
+    let kycRow = kycRows[0] || null;
+    if (kycRow) {
+      partnerUserId = Number(kycRow.user_id);
+    } else {
+      partnerUserId = Number(targetId);
+    }
+
+    const [userRows] = await conn.execute(
+      'SELECT id, role, api_key, status, is_active FROM users WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1 FOR UPDATE',
+      [partnerUserId]
+    );
+    if (userRows.length === 0) {
       await conn.rollback();
       return {
         ok: false,
         statusCode: 404,
-        message: 'Partner KYC submission not found',
+        message: 'Partner account or KYC submission not found',
       };
     }
 
-    const kycRow = kycRows[0];
-    partnerUserId = kycRow.user_id;
-    const savedReason = normalizedStatus === 'rejected' ? trimmedReason : null;
+    const userRow = userRows[0];
+    const savedReason = normalizedStatus === 'REJECTED' ? trimmedReason : null;
 
-    await conn.execute(
-      `UPDATE partner_kyc
-       SET status = ?,
-           rejection_reason = ?,
-           reviewed_by = ?,
-           reviewed_at = NOW()
-       WHERE id = ?`,
-      [normalizedStatus, savedReason, adminUserId, kycRow.id]
-    );
+    if (kycRow) {
+      await conn.execute(
+        `UPDATE partner_kyc
+         SET status = ?,
+             rejection_reason = ?,
+             reviewed_by = ?,
+             reviewed_at = NOW()
+         WHERE id = ?`,
+        [normalizedStatus, savedReason, adminUserId, kycRow.id]
+      );
+    }
 
-    await conn.execute(
-      `UPDATE users
-       SET kyc_status = ?,
-           kyc_rejection_reason = ?
-       WHERE id = ?`,
-      [normalizedStatus, savedReason, partnerUserId]
-    );
+    if (normalizedStatus === 'APPROVED') {
+      const existingApiKey =
+        typeof userRow.api_key === 'string' && userRow.api_key.trim() !== ''
+          ? userRow.api_key.trim()
+          : null;
+      const generatedApiKey = existingApiKey || `rk_${crypto.randomBytes(24).toString('hex')}`;
+
+      await conn.execute(
+        `UPDATE users
+         SET kyc_status = 'APPROVED',
+             kyc_rejection_reason = NULL,
+             status = 'ACTIVE',
+             is_active = 1,
+             api_key = ?
+         WHERE id = ?`,
+        [generatedApiKey, partnerUserId]
+      );
+
+      // Keep api_credentials key aligned if row already exists (without force-enabling unless Admin chooses)
+      await conn
+        .execute(
+          `UPDATE api_credentials
+           SET api_key = COALESCE(NULLIF(TRIM(api_key), ''), ?)
+           WHERE user_id = ?`,
+          [generatedApiKey, partnerUserId]
+        )
+        .catch(() => {});
+    } else {
+      await conn.execute(
+        `UPDATE users
+         SET kyc_status = 'REJECTED',
+             kyc_rejection_reason = ?,
+             status = 'PENDING_KYC',
+             is_active = 0
+         WHERE id = ?`,
+        [savedReason, partnerUserId]
+      );
+    }
 
     await conn.commit();
   } catch (err) {

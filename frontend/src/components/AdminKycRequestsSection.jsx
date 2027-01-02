@@ -366,7 +366,8 @@ export default function AdminKycRequestsSection({ onBanner }) {
               </div>
             </div>
 
-            {selectedReq.status === 'rejected' && selectedReq.rejection_reason && (
+            {String(selectedReq.status || '').toLowerCase() === 'rejected' &&
+              selectedReq.rejection_reason && (
               <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
                 <span className="font-bold">Last Rejection Reason:</span>{' '}
                 {selectedReq.rejection_reason}

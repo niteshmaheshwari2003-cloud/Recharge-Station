@@ -44,7 +44,7 @@ function getClientIp(req) {
 
 async function ensureUserApiCredential(userId) {
   const [existing] = await pool.execute(
-    `SELECT ac.*, u.api_key AS legacy_api_key
+    `SELECT ac.*, u.api_key AS legacy_api_key, u.kyc_status, u.role
      FROM users u
      LEFT JOIN api_credentials ac ON ac.user_id = u.id
      WHERE u.id = ?
@@ -55,7 +55,14 @@ async function ensureUserApiCredential(userId) {
   if (existing.length === 0) return null;
   if (existing[0].id) return existing[0];
 
-  const initialKey = generateSecureApiKey();
+  const isApprovedOrAdmin =
+    String(existing[0].role || '').toUpperCase() === 'ADMIN' ||
+    String(existing[0].kyc_status || '').toUpperCase() === 'APPROVED';
+  if (!isApprovedOrAdmin && !existing[0].legacy_api_key) {
+    return null;
+  }
+
+  const initialKey = existing[0].legacy_api_key || generateSecureApiKey();
   await pool.execute(
     `INSERT IGNORE INTO api_credentials (user_id, api_key, is_api_enabled)
      VALUES (?, ?, 0)`,
@@ -91,7 +98,7 @@ async function verifyApiKey(req, res, next) {
               ac.allowed_ips, ac.whitelisted_ips,
               ac.callback_url, ac.complaint_callback_url, ac.dmt_callback_url,
               ac.is_api_enabled,
-              u.id, u.name, u.email, u.role, u.is_active, u.is_deleted, u.is_locked,
+              u.id, u.name, u.email, u.role, u.status, u.kyc_status, u.is_active, u.is_deleted, u.is_locked,
               u.block_amount, u.credit_limit, u.assigned_vendor_id, u.wallet_balance
        FROM api_credentials ac
        JOIN users u ON u.id = ac.user_id
@@ -112,6 +119,16 @@ async function verifyApiKey(req, res, next) {
       return sendApiError(res, 403, {
         errorCode: 'ACCOUNT_DELETED',
         message: 'Account has been deleted by Admin.',
+      });
+    }
+
+    if (
+      String(record.role || '').toUpperCase() !== 'ADMIN' &&
+      String(record.kyc_status || 'PENDING').toUpperCase() !== 'APPROVED'
+    ) {
+      return sendApiError(res, 403, {
+        errorCode: 'KYC_PENDING',
+        message: 'KYC verification pending. Please complete KYC and wait for Admin approval.',
       });
     }
 

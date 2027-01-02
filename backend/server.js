@@ -126,7 +126,7 @@ async function resolveUser(req) {
   const apiKey = req.headers['x-api-key'] || req.body?.api_key;
   if (typeof apiKey === 'string' && apiKey.trim() !== '') {
     const [rows] = await pool.execute(
-      'SELECT id, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE api_key = ? LIMIT 1',
+      'SELECT id, role, status, kyc_status, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE api_key = ? LIMIT 1',
       [apiKey.trim()]
     );
     return rows.length > 0 ? { ...rows[0], authType: 'API_KEY' } : null;
@@ -138,7 +138,7 @@ async function resolveUser(req) {
     try {
       const decoded = jwt.verify(bearerMatch[1].trim(), getJwtSecret());
       const [rows] = await pool.execute(
-        'SELECT id, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
+        'SELECT id, role, status, kyc_status, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
         [decoded.id]
       );
       return rows.length > 0 ? { ...rows[0], authType: 'JWT' } : null;
@@ -150,7 +150,7 @@ async function resolveUser(req) {
   const userId = Number(req.body?.user_id);
   if (Number.isInteger(userId) && userId > 0) {
     const [rows] = await pool.execute(
-      'SELECT id, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, role, status, kyc_status, is_active, is_locked, can_use_new_recharge, block_amount, credit_limit, assigned_vendor_id FROM users WHERE id = ? LIMIT 1',
       [userId]
     );
     return rows.length > 0 ? { ...rows[0], authType: 'USER_ID' } : null;
@@ -199,6 +199,17 @@ async function handleRechargeSubmit(req, res) {
       return res.status(401).json({
         status: 'UNAUTHORIZED',
         message: 'Valid x-api-key or user_id is required',
+      });
+    }
+
+    if (
+      String(user.role || '').toUpperCase() !== 'ADMIN' &&
+      String(user.kyc_status || 'PENDING').toUpperCase() !== 'APPROVED'
+    ) {
+      return res.status(403).json({
+        status: 'FAILED',
+        error_code: 'KYC_PENDING',
+        message: 'KYC verification pending. Please complete KYC and wait for Admin approval.',
       });
     }
 

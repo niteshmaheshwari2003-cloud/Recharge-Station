@@ -39,7 +39,9 @@ export default function PartnerKycPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
-  const [kycStatus, setKycStatus] = useState(user?.kyc_status || 'pending');
+  const [kycStatus, setKycStatus] = useState(
+    String(user?.kyc_status || 'PENDING').toLowerCase()
+  );
   const [rejectionReason, setRejectionReason] = useState(user?.kyc_rejection_reason || '');
   const [kycRecord, setKycRecord] = useState(null);
 
@@ -70,7 +72,9 @@ export default function PartnerKycPage() {
           refreshUser(),
         ]);
 
-        const nextStatus = data?.kyc_status || updatedUser?.kyc_status || 'pending';
+        const nextStatus = String(
+          data?.kyc_status || updatedUser?.kyc_status || 'PENDING'
+        ).toLowerCase();
         setKycStatus(nextStatus);
         setRejectionReason(data?.kyc_rejection_reason || data?.kyc?.rejection_reason || '');
         setKycRecord(data?.kyc || null);
@@ -211,7 +215,7 @@ export default function PartnerKycPage() {
     setSubmitting(true);
     try {
       const { data } = await client.post('/kyc/submit', formData);
-      setKycStatus(data.kyc_status || 'submitted');
+      setKycStatus(String(data.kyc_status || 'SUBMITTED').toLowerCase());
       setRejectionReason('');
       setKycRecord(data.kyc || null);
       setFiles({

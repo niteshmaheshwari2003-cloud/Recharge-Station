@@ -291,8 +291,10 @@ router.put('/users/:id/status', async (req, res) => {
     }
 
     const nextActive = parseBooleanFlag(req.body?.is_active, Boolean(user.is_active));
-    await pool.execute('UPDATE users SET is_active = ? WHERE id = ?', [
+    const nextStatus = nextActive ? 'ACTIVE' : 'PAUSED';
+    await pool.execute('UPDATE users SET is_active = ?, status = ? WHERE id = ?', [
       nextActive ? 1 : 0,
+      nextStatus,
       targetUserId,
     ]);
 

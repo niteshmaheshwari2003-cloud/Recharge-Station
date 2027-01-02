@@ -16,7 +16,8 @@ const { checkVendorTransactionStatus } = require('../services/statusCheckService
 const { getOpenHighRiskCount, answerAdminChatQuestion } = require('../services/aiAuditService');
 const { ensureDispatchColumns, dispatchBatched } = require('../services/dispatchService');
 const { ensureOperatorStocksSetup } = require('../services/stockService');
-const { getPendingKycCount } = require('../services/kycService');
+const { getPendingKycCount, reviewKycRequest } = require('../services/kycService');
+const { emitToRoom, emitAdminNavCounts } = require('../services/socketService');
 const { getUnacknowledgedMarginDropCount } = require('../services/vendorMarginService');
 const {
   ensureUserConfigSchema,
@@ -92,7 +93,8 @@ const ADMIN_USER_SELECT_SQL = `
          u.state_id, u.address, u.pincode,
          u.role, u.role_id, r.name AS role_name,
          u.package_id, pkg.name AS package_name, u.package_plan,
-         u.is_active, u.is_locked, u.is_status_check, u.is_logout, u.can_use_new_recharge,
+         u.is_active, u.status, u.kyc_status, u.kyc_rejection_reason,
+         u.is_locked, u.is_status_check, u.is_logout, u.can_use_new_recharge,
          u.assigned_vendor_id, u.vendor_id,
          u.two_factor_enabled, u.email_otp_enabled,
          u.wallet_balance, u.block_amount, u.block_amt, u.credit_limit,
@@ -295,17 +297,24 @@ router.post('/users', async (req, res) => {
         : roleBucket === 'APIUSER'
         ? 1
         : 0;
-    const kycStatus = roleBucket === 'RETAILER' ? (body.kyc_status || 'pending') : 'approved';
+    const kycStatus = String(
+      roleBucket === 'RETAILER' ? (body.kyc_status || 'PENDING') : 'APPROVED'
+    ).toUpperCase();
+    const accountStatus = isActive
+      ? 'ACTIVE'
+      : kycStatus !== 'APPROVED'
+      ? 'PENDING_KYC'
+      : 'PAUSED';
 
     const [insertResult] = await pool.execute(
       `INSERT INTO users (
          name, email, phone, username, company_name, firm_name, gst_number, gst_type_id,
          state_id, address, pincode, password_hash, role, role_id, package_id, package_plan,
-         is_active, is_locked, is_status_check, is_logout, can_use_new_recharge, assigned_vendor_id, vendor_id,
+         is_active, status, is_locked, is_status_check, is_logout, can_use_new_recharge, assigned_vendor_id, vendor_id,
          block_amount, block_amt, credit_limit, kyc_status, wallet_balance, api_key,
          h_key, h_pass, recharge_callback_url, complaint_callback_url
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.00, ?, ?, ?, ?, ?)`,
       [
         name,
         email,
@@ -324,6 +333,7 @@ router.post('/users', async (req, res) => {
         packageId,
         packagePlan,
         isActive,
+        accountStatus,
         isLocked,
         isStatusCheck,
         isLogout,
@@ -629,6 +639,11 @@ router.put('/users/:id', async (req, res) => {
         : cred?.dmt_callback_url || null;
 
     const bumpToken = isLogout === 1 ? 1 : 0;
+    const nextAcctStatus = isActive
+      ? 'ACTIVE'
+      : String(cur.kyc_status || '').toUpperCase() !== 'APPROVED'
+      ? 'PENDING_KYC'
+      : 'PAUSED';
 
     await pool.execute(
       `UPDATE users
@@ -637,7 +652,7 @@ router.put('/users/:id', async (req, res) => {
            state_id = ?, address = ?, pincode = ?, password_hash = ?,
            role = ?, role_id = ?, package_id = ?, package_plan = ?,
            block_amount = ?, block_amt = ?, credit_limit = ?,
-           is_active = ?, is_locked = ?, is_status_check = ?, is_logout = ?, can_use_new_recharge = ?,
+           is_active = ?, status = ?, is_locked = ?, is_status_check = ?, is_logout = ?, can_use_new_recharge = ?,
            token_version = token_version + ?,
            assigned_vendor_id = ?, vendor_id = ?, api_key = ?,
            h_key = ?, h_pass = ?, recharge_callback_url = ?, complaint_callback_url = ?
@@ -663,6 +678,7 @@ router.put('/users/:id', async (req, res) => {
         blockAmount,
         creditLimit,
         isActive,
+        nextAcctStatus,
         isLocked,
         isStatusCheck,
         isLogout,
@@ -713,6 +729,122 @@ router.put('/users/:id', async (req, res) => {
   } catch (err) {
     console.error('Admin update user error:', err);
     return res.status(500).json({ status: 'ERROR', message: err.message || 'Internal server error' });
+  }
+});
+
+router.post('/users/:id/approve-kyc', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const outcome = await reviewKycRequest({
+      targetId: targetUserId,
+      adminUserId: req.user.id,
+      status: 'APPROVED',
+      rejectionReason: '',
+    });
+
+    if (!outcome.ok) {
+      return res.status(outcome.statusCode || 400).json({
+        status: 'ERROR',
+        message: outcome.message,
+      });
+    }
+
+    const [rows] = await pool.execute(
+      `${ADMIN_USER_SELECT_SQL}
+       WHERE u.id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    emitToRoom('admin', 'kyc:updated', {
+      user_id: targetUserId,
+      kyc_status: 'APPROVED',
+    }).catch(() => {});
+    emitToRoom(`retailer:${targetUserId}`, 'kyc:updated', {
+      user_id: targetUserId,
+      kyc_status: 'APPROVED',
+    }).catch(() => {});
+    emitAdminNavCounts().catch(() => {});
+
+    return res.status(200).json({
+      status: 'OK',
+      message: 'User KYC approved, account activated, and API key generated.',
+      user: rows.length > 0 ? formatAdminUserRecord(rows[0]) : null,
+      ...outcome.data,
+    });
+  } catch (err) {
+    console.error('Approve user KYC error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+});
+
+router.post('/users/:id/reject-kyc', async (req, res) => {
+  const targetUserId = Number(req.params.id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid user ID is required' });
+  }
+
+  const rejectionReason =
+    typeof req.body?.rejection_reason === 'string' && req.body.rejection_reason.trim() !== ''
+      ? req.body.rejection_reason.trim()
+      : typeof req.body?.reason === 'string' && req.body.reason.trim() !== ''
+      ? req.body.reason.trim()
+      : '';
+
+  if (!rejectionReason) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Rejection reason is required when rejecting KYC',
+    });
+  }
+
+  try {
+    await ensureUserConfigSchema();
+    const outcome = await reviewKycRequest({
+      targetId: targetUserId,
+      adminUserId: req.user.id,
+      status: 'REJECTED',
+      rejectionReason,
+    });
+
+    if (!outcome.ok) {
+      return res.status(outcome.statusCode || 400).json({
+        status: 'ERROR',
+        message: outcome.message,
+      });
+    }
+
+    const [rows] = await pool.execute(
+      `${ADMIN_USER_SELECT_SQL}
+       WHERE u.id = ?
+       LIMIT 1`,
+      [targetUserId]
+    );
+
+    emitToRoom('admin', 'kyc:updated', {
+      user_id: targetUserId,
+      kyc_status: 'REJECTED',
+    }).catch(() => {});
+    emitToRoom(`retailer:${targetUserId}`, 'kyc:updated', {
+      user_id: targetUserId,
+      kyc_status: 'REJECTED',
+    }).catch(() => {});
+    emitAdminNavCounts().catch(() => {});
+
+    return res.status(200).json({
+      status: 'OK',
+      message: 'User KYC rejected.',
+      user: rows.length > 0 ? formatAdminUserRecord(rows[0]) : null,
+      ...outcome.data,
+    });
+  } catch (err) {
+    console.error('Reject user KYC error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
   }
 });
 

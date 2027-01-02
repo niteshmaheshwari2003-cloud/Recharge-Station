@@ -51,7 +51,7 @@ export default function LoginPage() {
         navigate(
           result.user.role === 'ADMIN'
             ? '/admin'
-            : result.user.kyc_status === 'approved'
+            : String(result.user.kyc_status || '').toUpperCase() === 'APPROVED'
               ? '/user'
               : '/user/kyc',
           { replace: true }
@@ -88,7 +88,7 @@ export default function LoginPage() {
       navigate(
         loggedInUser.role === 'ADMIN'
           ? '/admin'
-          : loggedInUser.kyc_status === 'approved'
+          : String(loggedInUser.kyc_status || '').toUpperCase() === 'APPROVED'
             ? '/user'
             : '/user/kyc',
         { replace: true }

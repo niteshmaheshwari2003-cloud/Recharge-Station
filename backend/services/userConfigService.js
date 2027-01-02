@@ -80,6 +80,9 @@ async function ensureUserConfigSchema() {
       if (!existingUserCols.has('credit_limit')) {
         userAlters.push('ADD COLUMN credit_limit DECIMAL(15, 2) NOT NULL DEFAULT 0.00 AFTER block_amount');
       }
+      if (!existingUserCols.has('status')) {
+        userAlters.push("ADD COLUMN status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' AFTER is_active");
+      }
       if (!existingUserCols.has('is_locked')) {
         userAlters.push('ADD COLUMN is_locked TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active');
       }
@@ -90,7 +93,11 @@ async function ensureUserConfigSchema() {
         userAlters.push('ADD COLUMN is_logout TINYINT(1) NOT NULL DEFAULT 0 AFTER is_status_check');
       }
       if (!existingUserCols.has('can_use_new_recharge')) {
-        userAlters.push('ADD COLUMN can_use_new_recharge TINYINT(1) NOT NULL DEFAULT 1 AFTER is_logout');
+        userAlters.push('ADD COLUMN can_use_new_recharge TINYINT(1) NOT NULL DEFAULT 0 AFTER is_logout');
+      }
+      const apiKeyCol = userCols.find((c) => String(c.Field).toLowerCase() === 'api_key');
+      if (apiKeyCol && String(apiKeyCol.Null || '').toUpperCase() === 'NO') {
+        userAlters.push('MODIFY COLUMN api_key VARCHAR(128) NULL DEFAULT NULL');
       }
       if (!existingUserCols.has('is_deleted')) {
         userAlters.push('ADD COLUMN is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_locked');
@@ -206,20 +213,23 @@ function formatAdminUserRecord(row) {
     block_amount: effectiveBlockAmt,
     block_amt: effectiveBlockAmt,
     credit_limit: round2(row.credit_limit),
+    status: row.status || (row.is_active ? 'ACTIVE' : 'PAUSED'),
     is_active: Boolean(row.is_active),
+    kyc_status: String(row.kyc_status || 'PENDING').toUpperCase(),
+    kyc_rejection_reason: row.kyc_rejection_reason || null,
     is_deleted: Boolean(row.is_deleted),
     deleted_at: row.deleted_at || null,
     is_locked: Boolean(row.is_locked),
     is_status_check: Boolean(row.is_status_check),
     is_logout: Boolean(row.is_logout),
     can_use_new_recharge:
-      row.can_use_new_recharge !== undefined ? Boolean(row.can_use_new_recharge) : true,
+      row.can_use_new_recharge !== undefined ? Boolean(row.can_use_new_recharge) : false,
     assigned_vendor_id: effectiveVendorId,
     vendor_id: effectiveVendorId,
     two_factor_enabled: Boolean(row.two_factor_enabled),
     email_otp_enabled: Boolean(row.email_otp_enabled),
     wallet_balance: round2(row.wallet_balance),
-    api_key: row.cred_api_key || row.api_key || '',
+    api_key: row.cred_api_key || row.api_key || null,
     h_key: effectiveHKey,
     h_pass: effectiveHPass,
     allowed_ips: row.allowed_ips || row.whitelisted_ips || '',

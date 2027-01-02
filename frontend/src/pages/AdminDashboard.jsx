@@ -201,6 +201,10 @@ export default function AdminDashboard() {
   const [walletAmount, setWalletAmount] = useState('');
   const [walletRemark, setWalletRemark] = useState('');
   const [walletSaving, setWalletSaving] = useState(false);
+  const [usersFilterTab, setUsersFilterTab] = useState('all');
+  const [rejectKycTarget, setRejectKycTarget] = useState(null);
+  const [rejectKycReason, setRejectKycReason] = useState('');
+  const [kycActionBusyId, setKycActionBusyId] = useState(null);
   const [editUserModalId, setEditUserModalId] = useState(null);
   const [deleteUserTarget, setDeleteUserTarget] = useState(null);
   const [deleteNonZeroConfirmed, setDeleteNonZeroConfirmed] = useState(false);
@@ -1110,6 +1114,89 @@ export default function AdminDashboard() {
     setDeleteNonZeroConfirmed(false);
   }
 
+  async function handleApproveUserKyc(targetUser) {
+    setKycActionBusyId(targetUser.id);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.post(`/admin/users/${targetUser.id}/approve-kyc`);
+      if (data?.user) {
+        setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? data.user : u)));
+      } else {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetUser.id
+              ? { ...u, kyc_status: 'APPROVED', status: 'ACTIVE', is_active: true }
+              : u
+          )
+        );
+      }
+      window.dispatchEvent(new CustomEvent('admin:refresh-nav-counts'));
+      setBanner({
+        type: 'success',
+        text: data?.message || `Approved KYC for ${targetUser.name} and generated API key.`,
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to approve user KYC'),
+      });
+    } finally {
+      setKycActionBusyId(null);
+    }
+  }
+
+  function openRejectUserKycModal(targetUser) {
+    setRejectKycTarget(targetUser);
+    setRejectKycReason('');
+  }
+
+  async function handleConfirmRejectUserKyc(e) {
+    e?.preventDefault();
+    if (!rejectKycTarget) return;
+    if (!rejectKycReason.trim()) {
+      setBanner({ type: 'error', text: 'Please enter a rejection reason before rejecting KYC.' });
+      return;
+    }
+    setKycActionBusyId(rejectKycTarget.id);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.post(`/admin/users/${rejectKycTarget.id}/reject-kyc`, {
+        rejection_reason: rejectKycReason.trim(),
+      });
+      if (data?.user) {
+        setUsers((prev) => prev.map((u) => (u.id === rejectKycTarget.id ? data.user : u)));
+      } else {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === rejectKycTarget.id
+              ? {
+                  ...u,
+                  kyc_status: 'REJECTED',
+                  status: 'PENDING_KYC',
+                  is_active: false,
+                  kyc_rejection_reason: rejectKycReason.trim(),
+                }
+              : u
+          )
+        );
+      }
+      setRejectKycTarget(null);
+      setRejectKycReason('');
+      window.dispatchEvent(new CustomEvent('admin:refresh-nav-counts'));
+      setBanner({
+        type: 'success',
+        text: data?.message || `Rejected KYC for ${rejectKycTarget.name}.`,
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to reject user KYC'),
+      });
+    } finally {
+      setKycActionBusyId(null);
+    }
+  }
+
   async function handleConfirmDeleteUser(e) {
     e?.preventDefault();
     if (!deleteUserTarget) return;
@@ -1233,10 +1320,70 @@ export default function AdminDashboard() {
         />
       )}
 
-      {activeTab === 'users' && (
+      {activeTab === 'users' && (() => {
+        const pendingKycUsersCount = users.filter((u) => {
+          const ks = String(u.kyc_status || 'PENDING').toUpperCase();
+          return ks === 'PENDING' || ks === 'SUBMITTED' || ks === 'REJECTED';
+        }).length;
+        const activeUsersCount = users.filter(
+          (u) => u.is_active && String(u.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+        ).length;
+        const pausedUsersCount = users.filter(
+          (u) => !u.is_active && String(u.status || '').toUpperCase() !== 'PENDING_KYC'
+        ).length;
+        const displayedUsers = users.filter((u) => {
+          const ks = String(u.kyc_status || 'PENDING').toUpperCase();
+          const st = String(u.status || (u.is_active ? 'ACTIVE' : 'PAUSED')).toUpperCase();
+          if (usersFilterTab === 'pending_kyc') {
+            return ks === 'PENDING' || ks === 'SUBMITTED' || ks === 'REJECTED';
+          }
+          if (usersFilterTab === 'active') {
+            return u.is_active && st === 'ACTIVE';
+          }
+          if (usersFilterTab === 'paused') {
+            return !u.is_active && st !== 'PENDING_KYC';
+          }
+          return true;
+        });
+
+        return (
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-slate-900">Users, Roles &amp; Wallet Management</h2>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Users, Roles &amp; Wallet Management</h2>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all', label: 'All Users', count: users.length },
+                  { id: 'pending_kyc', label: 'Pending KYC', count: pendingKycUsersCount },
+                  { id: 'active', label: 'Active', count: activeUsersCount },
+                  { id: 'paused', label: 'Paused', count: pausedUsersCount },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setUsersFilterTab(tab.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border transition-colors ${
+                      usersFilterTab === tab.id
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        usersFilterTab === tab.id
+                          ? 'bg-white/20 text-white'
+                          : tab.id === 'pending_kyc' && tab.count > 0
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -1259,8 +1406,10 @@ export default function AdminDashboard() {
           </div>
           {loading ? (
             <div className="py-10 text-center text-sm text-slate-500">Loading partners...</div>
-          ) : users.length === 0 ? (
-            <div className="py-10 text-center text-sm text-slate-500">No partners found.</div>
+          ) : displayedUsers.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-500">
+              No users found for this filter.
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -1271,6 +1420,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Email</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">API Key</th>
                     <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
+                    <th className="px-4 py-3 text-left font-semibold text-slate-600">KYC Status</th>
                     <th className="px-4 py-3 text-center font-semibold text-slate-600">New Recharge</th>
                     <th className="px-4 py-3 text-right font-semibold text-slate-600">
                       Wallet Balance
@@ -1279,8 +1429,31 @@ export default function AdminDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {users.map((u) => {
+                  {displayedUsers.map((u) => {
                     const isNegativeBalance = Number(u.wallet_balance) < 0;
+                    const kycUpper = String(u.kyc_status || 'PENDING').toUpperCase();
+                    const acctUpper = String(
+                      u.status || (u.is_active ? 'ACTIVE' : 'PAUSED')
+                    ).toUpperCase();
+                    const needsKycReview =
+                      kycUpper === 'PENDING' || kycUpper === 'SUBMITTED' || kycUpper === 'REJECTED';
+                    const kycBadgeClass =
+                      kycUpper === 'APPROVED'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : kycUpper === 'SUBMITTED'
+                        ? 'border-amber-300 bg-amber-100 text-amber-800'
+                        : kycUpper === 'REJECTED'
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : 'border-slate-200 bg-slate-100 text-slate-700';
+                    const kycLabel =
+                      kycUpper === 'APPROVED'
+                        ? 'Approved'
+                        : kycUpper === 'SUBMITTED'
+                        ? 'Submitted'
+                        : kycUpper === 'REJECTED'
+                        ? 'Rejected'
+                        : 'Pending';
+
                     return (
                     <tr
                       key={u.id}
@@ -1289,10 +1462,29 @@ export default function AdminDashboard() {
                       <td className="px-4 py-3 text-slate-600">#{u.id}</td>
                       <td className="px-4 py-3 font-semibold text-slate-900">{u.name}</td>
                       <td className="px-4 py-3 text-slate-600">{u.email || '-'}</td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500">{u.api_key}</td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-500">
+                        {u.api_key ? (
+                          u.api_key
+                        ) : (
+                          <span className="italic text-slate-400">Pending KYC</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusBadge status={u.is_active ? 'ACTIVE' : 'PAUSED'} />
+                          <StatusBadge
+                            status={
+                              acctUpper === 'PENDING_KYC' && !u.is_active
+                                ? 'PENDING'
+                                : u.is_active
+                                ? 'ACTIVE'
+                                : 'PAUSED'
+                            }
+                          />
+                          {acctUpper === 'PENDING_KYC' && !u.is_active && (
+                            <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              PENDING_KYC
+                            </span>
+                          )}
                           {u.is_locked && (
                             <span className="inline-flex items-center rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
                               LOCKED
@@ -1308,22 +1500,30 @@ export default function AdminDashboard() {
                           )}
                         </div>
                       </td>
+                      <td className="px-4 py-3">
+                        <span
+                          title={u.kyc_rejection_reason || undefined}
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${kycBadgeClass}`}
+                        >
+                          {kycLabel}
+                        </span>
+                      </td>
                       <td className="px-4 py-3 text-center">
                         <button
                           type="button"
                           role="switch"
-                          aria-checked={u.can_use_new_recharge !== false}
+                          aria-checked={Boolean(u.can_use_new_recharge)}
                           disabled={switchSavingKey === `newrec-${u.id}`}
                           onClick={() => handleToggleNewRecharge(u)}
                           title="Toggle Web/Panel New Recharge access for this user"
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
-                            u.can_use_new_recharge !== false
+                            u.can_use_new_recharge
                               ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                               : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                           }`}
                         >
                           <span className="h-2.5 w-2.5 rounded-full bg-white" />
-                          <span>{u.can_use_new_recharge !== false ? 'On' : 'Off'}</span>
+                          <span>{u.can_use_new_recharge ? 'On' : 'Off'}</span>
                         </button>
                       </td>
                       <td
@@ -1333,7 +1533,29 @@ export default function AdminDashboard() {
                       >
                         {formatINR(u.wallet_balance)}
                       </td>
-                      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {needsKycReview && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={kycActionBusyId === u.id}
+                              onClick={() => handleApproveUserKyc(u)}
+                              className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {kycActionBusyId === u.id ? '...' : 'Approve KYC'}
+                            </button>
+                            {(kycUpper === 'PENDING' || kycUpper === 'SUBMITTED') && (
+                              <button
+                                type="button"
+                                disabled={kycActionBusyId === u.id}
+                                onClick={() => openRejectUserKycModal(u)}
+                                className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                              >
+                                Reject KYC
+                              </button>
+                            )}
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1406,7 +1628,8 @@ export default function AdminDashboard() {
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {activeTab === 'resellers-manage' && (
         <div className="space-y-6">
@@ -2309,6 +2532,53 @@ export default function AdminDashboard() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {rejectKycTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <form
+            onSubmit={handleConfirmRejectUserKyc}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-4"
+          >
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">
+                Reject KYC — {rejectKycTarget.name} (#{rejectKycTarget.id})
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Provide a reason so the partner can correct and re-submit their KYC documents.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Rejection Reason <span className="text-rose-600">*</span>
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={rejectKycReason}
+                onChange={(e) => setRejectKycReason(e.target.value)}
+                placeholder="e.g., PAN card image blurry or Aadhaar mismatch"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectKycTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={kycActionBusyId === rejectKycTarget.id}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {kycActionBusyId === rejectKycTarget.id ? 'Rejecting...' : 'Reject KYC'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -38,7 +38,7 @@ async function verifyToken(req, res, next) {
     await ensureRolesSchema();
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.is_deleted, u.kyc_status, u.kyc_rejection_reason, u.token_version
+              u.is_active, u.status, u.is_deleted, u.kyc_status, u.kyc_rejection_reason, u.token_version
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
        WHERE u.id = ?
@@ -60,7 +60,8 @@ async function verifyToken(req, res, next) {
         message: 'Account has been deleted',
       });
     }
-    if (!user.is_active) {
+    const isPendingKycAccount = String(user.status || '').toUpperCase() === 'PENDING_KYC';
+    if (!user.is_active && !isPendingKycAccount) {
       return res.status(403).json({
         status: 'FORBIDDEN',
         message: 'Account is deactivated',
@@ -158,13 +159,14 @@ function requireKycApproved(req, res, next) {
   if (req.user.role === 'ADMIN') {
     return next();
   }
-  const kycStatus = String(req.user.kyc_status || 'pending').toLowerCase();
-  if (kycStatus !== 'approved') {
+  const kycStatus = String(req.user.kyc_status || 'PENDING').toUpperCase();
+  if (kycStatus !== 'APPROVED') {
     return res.status(403).json({
       status: 'KYC_REQUIRED',
+      error_code: 'KYC_PENDING',
       kyc_status: kycStatus,
       kyc_rejection_reason: req.user.kyc_rejection_reason || null,
-      message: 'KYC verification is required before accessing Partner dashboard features.',
+      message: 'KYC verification pending. Please complete KYC and wait for Admin approval.',
     });
   }
   return next();

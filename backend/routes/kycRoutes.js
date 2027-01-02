@@ -173,11 +173,11 @@ router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, requirePermissio
     });
   }
 
-  let requestedStatus = String(req.body?.status || '').trim().toLowerCase();
+  let requestedStatus = String(req.body?.status || '').trim().toUpperCase();
   if (!requestedStatus && req.body?.action) {
     const act = String(req.body.action).trim().toUpperCase();
-    if (act === 'APPROVE') requestedStatus = 'approved';
-    if (act === 'REJECT') requestedStatus = 'rejected';
+    if (act === 'APPROVE') requestedStatus = 'APPROVED';
+    if (act === 'REJECT') requestedStatus = 'REJECTED';
   }
   const rejectionReason =
     req.body?.rejection_reason ?? req.body?.reason ?? '';
@@ -197,7 +197,7 @@ router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, requirePermissio
       });
     }
 
-    const updatedUserId = outcome.data?.kyc?.user_id;
+    const updatedUserId = outcome.data?.kyc?.user_id || targetId;
     emitToRoom('admin', 'kyc:updated', {
       user_id: updatedUserId,
       kyc_status: requestedStatus,
@@ -213,7 +213,7 @@ router.post('/admin/kyc/:id/review', verifyToken, requireAdmin, requirePermissio
     return res.status(200).json({
       status: 'OK',
       message:
-        requestedStatus === 'approved'
+        requestedStatus === 'APPROVED'
           ? 'Partner KYC approved successfully.'
           : 'Partner KYC rejected.',
       ...outcome.data,

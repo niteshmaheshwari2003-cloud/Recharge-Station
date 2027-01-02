@@ -58,7 +58,10 @@ export default function RetailerDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [walletRefreshKey, setWalletRefreshKey] = useState(0);
-  const isKycApproved = !user || user.role !== 'RETAILER' || user.kyc_status === 'approved';
+  const isKycApproved =
+    !user ||
+    user.role !== 'RETAILER' ||
+    String(user.kyc_status || '').toUpperCase() === 'APPROVED';
 
   useEffect(() => {
     if (!isKycApproved) {

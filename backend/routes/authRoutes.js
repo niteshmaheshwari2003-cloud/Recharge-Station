@@ -21,6 +21,8 @@ const router = express.Router();
 
 function sanitizeUser(user, permMeta = null) {
   const roleName = user.role_name || (user.role === 'ADMIN' ? 'SuperAdmin' : user.role || 'Retailer');
+  const kycStatus = String(user.kyc_status || 'PENDING').toUpperCase();
+  const acctStatus = user.status || (user.is_active ? 'ACTIVE' : 'PENDING_KYC');
   return {
     id: user.id,
     name: user.name,
@@ -30,16 +32,17 @@ function sanitizeUser(user, permMeta = null) {
     role_name: roleName,
     is_super_admin: Boolean(permMeta?.isSuperAdmin),
     permissions: permMeta?.permissions || null,
+    status: acctStatus,
     is_active: Boolean(user.is_active),
     can_use_new_recharge:
-      user.can_use_new_recharge !== undefined ? Boolean(user.can_use_new_recharge) : true,
-    kyc_status: user.kyc_status || 'pending',
+      user.can_use_new_recharge !== undefined ? Boolean(user.can_use_new_recharge) : false,
+    kyc_status: kycStatus,
     kyc_rejection_reason: user.kyc_rejection_reason || null,
     token_version: Number(user.token_version || 1),
     two_factor_enabled: Boolean(user.two_factor_enabled),
     email_otp_enabled: Boolean(user.email_otp_enabled),
     wallet_balance: Number(user.wallet_balance),
-    api_key: user.api_key,
+    api_key: user.api_key || null,
     created_at: user.created_at,
   };
 }
@@ -64,7 +67,7 @@ async function resolveTemp2faUser(tempToken) {
 
   const [rows] = await pool.execute(
     `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-            u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+            u.is_active, u.status, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
             u.two_factor_enabled, u.two_factor_secret, u.two_factor_backup_codes,
             u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
      FROM users u
@@ -77,7 +80,8 @@ async function resolveTemp2faUser(tempToken) {
   if (rows.length === 0) {
     return { errorStatus: 401, errorMessage: 'User not found' };
   }
-  if (!rows[0].is_active) {
+  const isPendingKyc = String(rows[0].status || '').toUpperCase() === 'PENDING_KYC';
+  if (!rows[0].is_active && !isPendingKyc) {
     return { errorStatus: 403, errorMessage: 'Account is deactivated' };
   }
   return { userRow: rows[0] };
@@ -110,6 +114,7 @@ router.post('/register', async (req, res) => {
 
   try {
     await ensureKycSchema();
+    await ensureUserConfigSchema();
     await ensureRolesSchema();
     const [existing] = await pool.execute(
       'SELECT id FROM users WHERE email = ? LIMIT 1',
@@ -123,19 +128,18 @@ router.post('/register', async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const apiKey = `rk_${crypto.randomBytes(24).toString('hex')}`;
     const retailerRole = await resolveRoleByIdOrName({ roleName: 'Retailer' });
     const roleBucket = mapRoleNameToUserRoleBucket(retailerRole?.name || 'Retailer');
 
     const [insertResult] = await pool.execute(
-      `INSERT INTO users (name, email, password_hash, role, role_id, is_active, wallet_balance, api_key)
-       VALUES (?, ?, ?, ?, ?, 1, 0.00, ?)`,
-      [name, email, passwordHash, roleBucket, retailerRole?.id || null, apiKey]
+      `INSERT INTO users (name, email, password_hash, role, role_id, is_active, status, can_use_new_recharge, kyc_status, wallet_balance, api_key)
+       VALUES (?, ?, ?, ?, ?, 0, 'PENDING_KYC', 0, 'PENDING', 0.00, NULL)`,
+      [name, email, passwordHash, roleBucket, retailerRole?.id || null]
     );
 
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.is_active, u.status, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
               u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
@@ -182,7 +186,7 @@ router.post('/login', async (req, res) => {
     await ensureRolesSchema();
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.is_deleted, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason,
+              u.is_active, u.status, u.is_deleted, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason,
               u.token_version, u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
@@ -213,7 +217,8 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    if (!row.is_active) {
+    const isPendingKyc = String(row.status || '').toUpperCase() === 'PENDING_KYC';
+    if (!row.is_active && !isPendingKyc) {
       return res.status(403).json({
         status: 'FORBIDDEN',
         message: 'Account is deactivated',
@@ -496,14 +501,14 @@ router.post('/forgot-password', async (req, res) => {
 
   try {
     const [rows] = await pool.execute(
-      'SELECT id, name, email, role, is_active FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, name, email, role, is_active, status FROM users WHERE email = ? LIMIT 1',
       [email]
     );
     if (rows.length === 0) {
       return res.status(404).json({ status: 'NOT_FOUND', message: 'No account found for that email' });
     }
     const userRow = rows[0];
-    if (!userRow.is_active) {
+    if (!userRow.is_active && String(userRow.status || '').toUpperCase() !== 'PENDING_KYC') {
       return res.status(403).json({ status: 'FORBIDDEN', message: 'Account is deactivated' });
     }
 
@@ -649,7 +654,7 @@ router.get('/me', verifyToken, async (req, res) => {
     await ensureRolesSchema();
     const [rows] = await pool.execute(
       `SELECT u.id, u.name, u.email, u.role, u.role_id, r.name AS role_name,
-              u.is_active, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
+              u.is_active, u.status, u.can_use_new_recharge, u.kyc_status, u.kyc_rejection_reason, u.token_version,
               u.two_factor_enabled, u.email_otp_enabled, u.wallet_balance, u.api_key, u.created_at
        FROM users u
        LEFT JOIN roles r ON r.id = u.role_id
