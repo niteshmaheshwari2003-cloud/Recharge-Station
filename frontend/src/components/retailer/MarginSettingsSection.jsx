@@ -17,6 +17,15 @@ const OPERATOR_META = {
   SUN_DIRECT: { name: 'Sun Direct', short: 'SUN', bg: 'bg-amber-400 text-slate-950' },
 };
 
+function formatLiveAvailableRange(item) {
+  const minVal = Number(item?.available_margin_min ?? item?.available_margin ?? 0);
+  const maxVal = Number(item?.available_margin_max ?? item?.available_margin ?? 0);
+  if (Number.isFinite(minVal) && Number.isFinite(maxVal) && maxVal - minVal > 0.0001) {
+    return `${minVal.toFixed(2)}% – ${maxVal.toFixed(2)}% (by circle)`;
+  }
+  return `${(Number.isFinite(maxVal) ? maxVal : 0).toFixed(2)}%`;
+}
+
 function OperatorLogoBadge({ operatorId, operatorName }) {
   const code = String(operatorId || '').trim().toUpperCase();
   const meta = OPERATOR_META[code] || {
@@ -329,7 +338,7 @@ export default function MarginSettingsSection({ onBanner }) {
                           {Number(row.margin_percent || 0).toFixed(2)} %
                         </div>
                         <div className="text-[10px] font-mono text-slate-500">
-                          Live Available: {Number(row.available_margin || 0).toFixed(2)}%
+                          Live Available: {formatLiveAvailableRange(row)}
                         </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
@@ -448,15 +457,15 @@ export default function MarginSettingsSection({ onBanner }) {
                 >
                   {operators.map((op) => (
                     <option key={op.operator_id} value={op.operator_id}>
-                      {op.operator_name} ({op.operator_id}) — Avail: {Number(op.available_margin || 0).toFixed(2)}%
+                      {op.operator_name} ({op.operator_id}) — Avail: {formatLiveAvailableRange(op)}
                     </option>
                   ))}
                 </select>
                 {selectedOpMeta && (
                   <p className="mt-1 text-[11px] text-slate-500">
                     Admin Status: <strong>{selectedOpMeta.admin_status}</strong> · Available Stock:{' '}
-                    <strong>{formatINR(selectedOpMeta.available_stock)}</strong> · Live Margin:{' '}
-                    <strong>{Number(selectedOpMeta.available_margin || 0).toFixed(2)}%</strong>
+                    <strong>{formatINR(selectedOpMeta.available_stock)}</strong> · Live Available:{' '}
+                    <strong>{formatLiveAvailableRange(selectedOpMeta)}</strong>
                   </p>
                 )}
               </div>
