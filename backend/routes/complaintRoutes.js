@@ -222,9 +222,11 @@ function formatComplaint(row) {
 }
 
 router.post('/complaints', verifyToken, requireKycApproved, async (req, res) => {
+  const rawInput =
+    req.body?.txn_id ?? req.body?.our_txn_id ?? req.body?.recharge_id ?? '';
   const rawIdentifier =
-    typeof req.body?.txn_id === 'string' || typeof req.body?.txn_id === 'number'
-      ? String(req.body.txn_id).trim()
+    typeof rawInput === 'string' || typeof rawInput === 'number'
+      ? String(rawInput).trim()
       : '';
   const reason =
     typeof req.body?.reason === 'string' && req.body.reason.trim() !== ''

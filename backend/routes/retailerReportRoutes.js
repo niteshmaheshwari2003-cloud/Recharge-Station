@@ -61,6 +61,73 @@ function round2(value) {
   return Math.round(num * 100) / 100;
 }
 
+function round4(value) {
+  const num = Number(value || 0);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 10000) / 10000;
+}
+
+const SERVICE_NAME_MAP = {
+  AIRTEL: 'Airtel',
+  JIO: 'Reliance Jio',
+  RELIANCE_JIO: 'Reliance Jio',
+  VI: 'Vi',
+  BSNL: 'BSNL',
+  BSNL_TT: 'BSNL Talktime',
+  BSNL_STV: 'BSNL Special',
+  BSNL_SPECIAL: 'BSNL Special',
+  TATASKY: 'Tata Play',
+  TATA_PLAY: 'Tata Play',
+  DISHTV: 'DishTV',
+  D2H: 'Videocon d2h',
+  VIDEOCON_D2H: 'Videocon d2h',
+  AIRTEL_DTH: 'Airtel Digital TV',
+  AIRTEL_DIGITAL_TV: 'Airtel Digital TV',
+  SUN_DIRECT: 'Sun Direct',
+  SUNDIRECT: 'Sun Direct',
+};
+
+function formatServiceDisplayName(operatorCode) {
+  const raw = String(operatorCode || '').trim();
+  if (!raw) return '-';
+  const key = raw.toUpperCase();
+  return SERVICE_NAME_MAP[key] || raw;
+}
+
+function resolveGstLabel(stockGstMode) {
+  const mode = String(stockGstMode || '').trim().toUpperCase();
+  if (mode === 'P2P' || mode === 'WITHOUT GST' || mode === 'NO_GST') {
+    return 'WITHOUT GST';
+  }
+  return 'WITH GST';
+}
+
+function resolveCategoryLabel(stockType) {
+  const raw = String(stockType || '').trim().toLowerCase();
+  if (raw.includes('roffer') || raw.includes('r-offer')) {
+    return 'Roffer';
+  }
+  return 'Non Roffer';
+}
+
+const reportDateFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+  year: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: true,
+});
+
+function formatReportCsvDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return reportDateFormatter.format(d).replace(',', '').replace(/\bam\b|\bpm\b/i, (m) => m.toUpperCase());
+}
+
 function parsePagination(query, defaultLimit = 25) {
   const rawPage = Number(query.page);
   const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
@@ -173,40 +240,70 @@ function buildRechargeFilters(userId, query) {
   };
 }
 
-function formatRechargeRow(row) {
+function formatRechargeRow(row, options = {}) {
+  const { includeLedgerBalances = false } = options;
   const amount = round2(row.amount);
-  const commission = round2(
-    Number(row.user_comm || 0) !== 0 ? row.user_comm : row.retailer_comm_amount || 0
-  );
+  const rawComm =
+    Number(row.user_comm || 0) !== 0 ? Number(row.user_comm) : Number(row.retailer_comm_amount || 0);
+  const commission = round4(rawComm);
   const rawStatus = String(row.status || '').toUpperCase();
   const displayStatus = rawStatus === 'ACCEPTED' ? 'PENDING' : rawStatus || row.status;
-  const netDebit =
+
+  const rawNetDebit = Number(row.net_debit || 0);
+  const chargedAmount =
     rawStatus === 'FAILED'
       ? 0
-      : round2(Number(row.net_debit || 0) !== 0 ? row.net_debit : Math.max(0, amount - commission));
+      : rawNetDebit > 0 && (rawComm <= 0 || Math.abs(rawNetDebit - amount) > 0.0001)
+      ? round4(rawNetDebit)
+      : round4(Math.max(0, amount - rawComm));
 
-  return {
+  const storedPct = Number(row.retailer_comm_percent || 0);
+  const marginPercent =
+    storedPct > 0
+      ? round2(storedPct)
+      : amount > 0 && rawComm > 0
+      ? round2((rawComm / amount) * 100)
+      : 0;
+
+  const cleanOpId = row.op_txn_id || row.op_ref_id || null;
+
+  const payload = {
     id: row.id,
     txn_id: row.txn_id,
     our_txn_id: row.our_txn_id || row.txn_id,
     client_txn_id: row.client_txn_id || row.user_req_id || null,
+    date: row.req_time || row.created_at,
     req_time: row.req_time || row.created_at,
     res_time: row.res_time || null,
     created_at: row.created_at,
-    mobile: row.mobile,
+    service: formatServiceDisplayName(row.operator),
     operator: row.operator,
-    circle: row.circle || '-',
+    account: row.mobile,
+    mobile: row.mobile,
     amount,
-    commission,
-    net_debit: netDebit,
-    opening_bal:
-      row.opening_bal !== null && row.opening_bal !== undefined ? round2(row.opening_bal) : null,
-    closing_bal:
-      row.closing_bal !== null && row.closing_bal !== undefined ? round2(row.closing_bal) : null,
-    op_ref_id: row.op_txn_id || row.op_ref_id || null,
+    charged_amount: chargedAmount,
+    net_debit: chargedAmount,
+    commission: round2(commission),
+    margin_percent: marginPercent,
+    state: row.circle || '-',
+    circle: row.circle || '-',
+    gst: resolveGstLabel(row.stock_gst_mode),
+    category: resolveCategoryLabel(row.stock_type),
     status: displayStatus,
-    status_msg: row.status_msg || null,
+    op_ref_id: cleanOpId,
+    remarks_opid: cleanOpId,
+    active_complaint_id: row.active_complaint_id ? Number(row.active_complaint_id) : null,
+    active_complaint_status: row.active_complaint_status || null,
   };
+
+  if (includeLedgerBalances) {
+    payload.opening_bal =
+      row.opening_bal !== null && row.opening_bal !== undefined ? round2(row.opening_bal) : null;
+    payload.closing_bal =
+      row.closing_bal !== null && row.closing_bal !== undefined ? round2(row.closing_bal) : null;
+  }
+
+  return payload;
 }
 
 // ============================================================================
@@ -280,7 +377,7 @@ router.get('/transactions/search', async (req, res) => {
         total_commission_earned: round2(agg.total_commission_earned),
       },
       transactions: rows.map((row) => ({
-        ...formatRechargeRow(row),
+        ...formatRechargeRow(row, { includeLedgerBalances: true }),
         user_req_id: row.user_req_id || null,
         is_refunded: Boolean(row.is_refunded),
         active_complaint_id: row.active_complaint_id ? Number(row.active_complaint_id) : null,
@@ -321,16 +418,22 @@ router.get('/reports/recharges', async (req, res) => {
       pool.query(
         `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
                 t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
-                t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
-                (SELECT wl.opening_balance
-                 FROM wallet_ledger wl
-                 WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
-                 ORDER BY wl.id ASC LIMIT 1) AS opening_bal,
-                (SELECT wl.closing_balance
-                 FROM wallet_ledger wl
-                 WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
-                 ORDER BY wl.id ASC LIMIT 1) AS closing_bal
+                t.user_comm, t.retailer_comm_amount, t.retailer_comm_percent, t.net_debit,
+                os.gst_mode AS stock_gst_mode, os.type AS stock_type,
+                (SELECT c.id
+                 FROM complaints c
+                 WHERE (c.transaction_id = t.id OR c.txn_id = t.txn_id)
+                   AND c.user_id = t.user_id
+                   AND c.status IN ('OPEN', 'PENDING', 'IN_PROGRESS')
+                 ORDER BY c.id DESC LIMIT 1) AS active_complaint_id,
+                (SELECT c.status
+                 FROM complaints c
+                 WHERE (c.transaction_id = t.id OR c.txn_id = t.txn_id)
+                   AND c.user_id = t.user_id
+                   AND c.status IN ('OPEN', 'PENDING', 'IN_PROGRESS')
+                 ORDER BY c.id DESC LIMIT 1) AS active_complaint_status
          FROM transactions t
+         LEFT JOIN operator_stocks os ON os.id = t.stock_id
          ${filter.whereClause}
          ORDER BY t.created_at DESC, t.id DESC
          LIMIT ? OFFSET ?`,
@@ -356,7 +459,7 @@ router.get('/reports/recharges', async (req, res) => {
         total_failed_amount: round2(agg.total_failed_amount),
         total_commission_earned: round2(agg.total_commission_earned),
       },
-      transactions: rows.map(formatRechargeRow),
+      transactions: rows.map((r) => formatRechargeRow(r)),
     });
   } catch (err) {
     console.error('Retailer recharge report error:', err);
@@ -374,16 +477,10 @@ router.get('/reports/recharges/export', async (req, res) => {
     const [rows] = await pool.query(
       `SELECT t.id, t.txn_id, t.our_txn_id, t.client_txn_id, t.user_req_id, t.req_time, t.res_time, t.created_at,
               t.mobile, t.operator, t.circle, t.amount, t.status, t.op_ref_id, t.op_txn_id,
-              t.status_msg, t.user_comm, t.retailer_comm_amount, t.net_debit,
-              (SELECT wl.opening_balance
-               FROM wallet_ledger wl
-               WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
-               ORDER BY wl.id ASC LIMIT 1) AS opening_bal,
-              (SELECT wl.closing_balance
-               FROM wallet_ledger wl
-               WHERE wl.txn_id = t.txn_id AND wl.user_id = t.user_id AND wl.type = 'DEBIT'
-               ORDER BY wl.id ASC LIMIT 1) AS closing_bal
+              t.user_comm, t.retailer_comm_amount, t.retailer_comm_percent, t.net_debit,
+              os.gst_mode AS stock_gst_mode, os.type AS stock_type
        FROM transactions t
+       LEFT JOIN operator_stocks os ON os.id = t.stock_id
        ${filter.whereClause}
        ORDER BY t.created_at DESC, t.id DESC
        LIMIT 5000`,
@@ -391,38 +488,38 @@ router.get('/reports/recharges/export', async (req, res) => {
     );
 
     const headers = [
-      'Txn ID',
-      'Client ID',
-      'Date/Time (IST)',
-      'Mobile',
-      'Operator',
-      'Circle',
-      'Amount (INR)',
-      'Commission (INR)',
-      'Net Debit (INR)',
-      'Opening Bal (INR)',
-      'Closing Bal (INR)',
-      'Op Ref ID',
+      'Date',
+      'TransId',
+      'Client TransId',
+      'Service',
+      'Account',
+      'Amount',
+      'Charged Amt',
+      'Margin',
+      'State',
+      'Gst',
+      'Category',
       'Status',
+      'Remarks / OPID',
     ];
 
     const lines = [headers.map(escapeCsvCell).join(',')];
-    for (const r of rows.map(formatRechargeRow)) {
+    for (const r of rows.map((row) => formatRechargeRow(row))) {
       lines.push(
         [
+          formatReportCsvDate(r.date),
           r.our_txn_id || r.txn_id,
           r.client_txn_id || '',
-          formatIstDateTime(r.req_time || r.created_at),
-          r.mobile,
-          r.operator,
-          r.circle,
+          r.service,
+          r.account,
           r.amount.toFixed(2),
-          r.commission.toFixed(2),
-          r.net_debit.toFixed(2),
-          r.opening_bal !== null ? r.opening_bal.toFixed(2) : '',
-          r.closing_bal !== null ? r.closing_bal.toFixed(2) : '',
-          r.op_ref_id || '',
-          r.status,
+          String(r.charged_amount),
+          `${r.margin_percent}%`,
+          r.state,
+          r.gst,
+          r.category,
+          r.status === 'SUCCESS' ? 'Success' : r.status === 'FAILED' ? 'Failed' : 'Pending',
+          r.remarks_opid || '',
         ]
           .map(escapeCsvCell)
           .join(',')

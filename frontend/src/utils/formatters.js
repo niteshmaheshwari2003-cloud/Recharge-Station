@@ -1,4 +1,4 @@
-import { formatDateTime, formatDuration } from './formatDateTime';
+import { formatDateTime, formatDuration, formatReportShortDate } from './formatDateTime';
 
 export function formatINR(value) {
   const num = Number(value || 0);
@@ -8,7 +8,7 @@ export function formatINR(value) {
   })}`;
 }
 
-export { formatDateTime, formatDuration };
+export { formatDateTime, formatDuration, formatReportShortDate };
 
 export function getApiErrorMessage(err, fallback = 'Something went wrong') {
   return err?.response?.data?.message || err?.message || fallback;

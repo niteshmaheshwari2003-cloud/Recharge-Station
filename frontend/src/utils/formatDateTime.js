@@ -9,11 +9,32 @@ const istDateTimeFormatter = new Intl.DateTimeFormat('en-IN', {
   hour12: true,
 });
 
+const reportShortDateFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+  year: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: true,
+});
+
 export function formatDateTime(value) {
   if (!value) return '-';
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return istDateTimeFormatter.format(date);
+}
+
+export function formatReportShortDate(value) {
+  if (!value) return '-';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return reportShortDateFormatter
+    .format(date)
+    .replace(',', '')
+    .replace(/\bam\b|\bpm\b/i, (m) => m.toUpperCase());
 }
 
 export function formatDuration(reqTime, resTime) {
