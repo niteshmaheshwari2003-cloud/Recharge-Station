@@ -284,6 +284,13 @@ function formatRechargeRow(row, options = {}) {
       ? round2((rawComm / amount) * 100)
       : 0;
 
+  const effectiveCommissionAmt =
+    commission > 0
+      ? commission
+      : rawStatus !== 'FAILED' && chargedAmount > 0
+      ? Math.max(0, round4(amount - chargedAmount))
+      : 0;
+
   const cleanOpId = row.op_txn_id || row.op_ref_id || null;
 
   const payload = {
@@ -302,7 +309,8 @@ function formatRechargeRow(row, options = {}) {
     amount,
     charged_amount: chargedAmount,
     net_debit: chargedAmount,
-    commission: round2(commission),
+    commission_amt: round2(effectiveCommissionAmt),
+    commission: round2(effectiveCommissionAmt),
     margin_percent: marginPercent,
     state: row.circle || '-',
     circle: row.circle || '-',
@@ -515,7 +523,7 @@ router.get('/reports/recharges/export', async (req, res) => {
       'Account',
       'Amount',
       'Charged Amt',
-      'Margin',
+      'Commission (INR)',
       'State',
       'Gst',
       'Category',
@@ -525,6 +533,10 @@ router.get('/reports/recharges/export', async (req, res) => {
 
     const lines = [headers.map(escapeCsvCell).join(',')];
     for (const r of rows.map((row) => formatRechargeRow(row))) {
+      const commInr =
+        Number(r.commission_amt ?? r.commission ?? 0) > 0
+          ? Number(r.commission_amt ?? r.commission ?? 0)
+          : Math.max(0, Number(r.amount || 0) - Number(r.charged_amount || 0));
       lines.push(
         [
           formatReportCsvDate(r.date),
@@ -534,7 +546,7 @@ router.get('/reports/recharges/export', async (req, res) => {
           r.account,
           r.amount.toFixed(2),
           String(r.charged_amount),
-          `${r.margin_percent}%`,
+          commInr.toFixed(2),
           r.state,
           r.gst,
           r.category,

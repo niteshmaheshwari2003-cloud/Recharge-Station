@@ -30,10 +30,15 @@ function formatChargedAmount(val) {
   return fixed4.replace(/0+$/, '');
 }
 
-function formatMarginPct(val) {
-  const num = Number(val ?? 0);
-  if (!Number.isFinite(num) || num === 0) return '0%';
-  return `${Number(num.toFixed(2))}%`;
+function getCommissionAmountInr(row) {
+  const saved = Number(row?.commission_amt ?? row?.commission ?? 0);
+  if (Number.isFinite(saved) && saved > 0) return saved;
+  const amt = Number(row?.amount ?? 0);
+  const charged = Number(row?.charged_amt ?? row?.charged_amount ?? row?.net_debit ?? 0);
+  if (Number.isFinite(amt) && Number.isFinite(charged) && charged > 0) {
+    return Math.max(0, amt - charged);
+  }
+  return 0;
 }
 
 function getStatusLabel(rawStatus) {
@@ -411,7 +416,7 @@ export default function RetailerRechargeReportSection({ onBanner }) {
                   <th className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">Account</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600 whitespace-nowrap">Amount</th>
                   <th className="px-3 py-3 text-right font-semibold text-slate-600 whitespace-nowrap">Charged Amt</th>
-                  <th className="px-3 py-3 text-right font-semibold text-slate-600 whitespace-nowrap">Margin</th>
+                  <th className="px-3 py-3 text-right font-semibold text-slate-600 whitespace-nowrap">Commission (₹)</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">State</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">Gst</th>
                   <th className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">Category</th>
@@ -456,7 +461,7 @@ export default function RetailerRechargeReportSection({ onBanner }) {
                         {formatChargedAmount(txn.charged_amount ?? txn.net_debit)}
                       </td>
                       <td className="px-3 py-2.5 text-right font-semibold text-emerald-700 whitespace-nowrap">
-                        {formatMarginPct(txn.margin_percent)}
+                        ₹{getCommissionAmountInr(txn).toFixed(2)}
                       </td>
                       <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">
                         {txn.state || txn.circle || '-'}
@@ -580,7 +585,7 @@ export default function RetailerRechargeReportSection({ onBanner }) {
                 ['Account', receiptTxn.account || receiptTxn.mobile],
                 ['Amount', formatINR(receiptTxn.amount)],
                 ['Charged Amt', `₹${formatChargedAmount(receiptTxn.charged_amount ?? receiptTxn.net_debit)}`],
-                ['Margin', formatMarginPct(receiptTxn.margin_percent)],
+                ['Commission (₹)', `₹${getCommissionAmountInr(receiptTxn).toFixed(2)}`],
                 ['State', receiptTxn.state || receiptTxn.circle || '-'],
                 ['Gst', receiptTxn.gst || 'WITH GST'],
                 ['Category', receiptTxn.category || 'Non Roffer'],
