@@ -64,7 +64,7 @@ export default function PartnerNewRechargeSection({
       const [walletRes, marginRes, reqRes] = await Promise.all([
         client.get('/retailer/wallet-summary'),
         client.get('/margins'),
-        client.get('/retailer/required-margins').catch(() => ({ data: {} })),
+        client.get('/user/margin-settings').catch(() => ({ data: {} })),
       ]);
       if (walletRes.data?.wallet_balance !== undefined) {
         setWalletBalance(Number(walletRes.data.wallet_balance || 0));
@@ -79,15 +79,24 @@ export default function PartnerNewRechargeSection({
       if (reqRes.data?.default_required_margin !== undefined) {
         setDefaultRequiredMargin(Number.parseFloat(reqRes.data.default_required_margin) || 0);
       }
+      const reqMap = {};
       if (Array.isArray(reqRes.data?.operators)) {
-        const reqMap = {};
         for (const item of reqRes.data.operators) {
           reqMap[String(item.operator_code || '').toUpperCase()] = Number.parseFloat(
             item.effective_required_margin ?? 0
           );
         }
-        setRequiredMarginsMap(reqMap);
       }
+      if (Array.isArray(reqRes.data?.rules)) {
+        for (const rule of reqRes.data.rules) {
+          if (rule.is_active) {
+            reqMap[String(rule.operator_id || '').toUpperCase()] = Number.parseFloat(
+              rule.margin_percent ?? 0
+            );
+          }
+        }
+      }
+      setRequiredMarginsMap(reqMap);
     } catch {
       // Keep cached fallback values
     }

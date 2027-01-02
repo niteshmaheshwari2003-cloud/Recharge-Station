@@ -92,6 +92,20 @@ async function ensureVendorMarginProtectionSchema() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
+    await pool.execute(`
+      CREATE TABLE IF NOT EXISTS user_required_margins (
+        id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        operator_id VARCHAR(50) NOT NULL,
+        margin_percent DECIMAL(6, 4) NOT NULL DEFAULT 0.0000,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        fix_margin TINYINT(1) NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_urm_user_op (user_id, operator_id),
+        CONSTRAINT fk_user_req_margin_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
     try {
       const [userReqCol] = await pool.execute(
         "SHOW COLUMNS FROM users LIKE 'required_margin'"
@@ -820,6 +834,305 @@ async function updateUserRequiredMarginProfile({
   return getUserRequiredMarginProfile(uid);
 }
 
+const OPERATOR_DISPLAY_NAMES = {
+  JIO: 'Reliance Jio',
+  AIRTEL: 'Airtel',
+  VI: 'Vi',
+  BSNL: 'BSNL',
+  BSNL_TT: 'BSNL Talktime',
+  BSNL_STV: 'BSNL Special',
+  TATASKY: 'Tata Play',
+  DISHTV: 'DishTV',
+  D2H: 'Videocon d2h',
+  AIRTEL_DTH: 'Airtel Digital TV',
+  SUN_DIRECT: 'Sun Direct',
+};
+
+/**
+ * Evaluate active rule from user_required_margins (+ optional API override & legacy fallback)
+ * for `(userId, operatorCode)`.
+ */
+async function evaluateUserRequiredMarginRule({
+  userId,
+  operatorCode,
+  overrideMinMargin = null,
+  executor = pool,
+}) {
+  await ensureVendorMarginProtectionSchema();
+
+  let parsedOverride = null;
+  if (
+    overrideMinMargin !== undefined &&
+    overrideMinMargin !== null &&
+    String(overrideMinMargin).trim() !== ''
+  ) {
+    const val = Number.parseFloat(overrideMinMargin);
+    if (!Number.isFinite(val) || val < 0 || val > 100) {
+      throw new Error('min_margin / req_margin must be a valid number between 0 and 100');
+    }
+    parsedOverride = Number(val.toFixed(4));
+  }
+
+  const uid = Number(userId);
+  const op = normalizeOperator(operatorCode);
+
+  if (Number.isInteger(uid) && uid > 0 && op) {
+    const [urmRows] = await executor.execute(
+      `SELECT id, operator_id, margin_percent, is_active, fix_margin
+       FROM user_required_margins
+       WHERE user_id = ? AND UPPER(TRIM(operator_id)) = ?
+       LIMIT 1`,
+      [uid, op]
+    );
+    if (urmRows.length > 0 && Number(urmRows[0].is_active) === 1) {
+      const ruleMargin = Number(parseFloatMargin(urmRows[0].margin_percent).toFixed(4));
+      return {
+        foundActiveRule: true,
+        ruleId: Number(urmRows[0].id),
+        requiredMargin: ruleMargin,
+        rawMarginText: String(Number(urmRows[0].margin_percent)),
+        fixMargin: Boolean(urmRows[0].fix_margin),
+        overrideMinMargin: parsedOverride,
+        fallbackRequiredMargin: 0,
+        source: 'USER_REQUIRED_MARGINS',
+      };
+    }
+  }
+
+  const fallback = await getEffectiveUserRequiredMargin({
+    userId: uid,
+    operatorCode: op,
+    overrideMinMargin: parsedOverride,
+    executor,
+  });
+
+  return {
+    foundActiveRule: false,
+    ruleId: null,
+    requiredMargin: fallback.effectiveRequiredMargin,
+    rawMarginText: String(fallback.effectiveRequiredMargin),
+    fixMargin: false,
+    overrideMinMargin: parsedOverride,
+    fallbackRequiredMargin: fallback.effectiveRequiredMargin,
+    source: fallback.source,
+  };
+}
+
+/**
+ * List operator-wise rules in `user_required_margins` joined with live operator status, stock,
+ * and available user margin (after spread; never exposes raw vendor_margin).
+ */
+async function listUserRequiredMargins(userId) {
+  await ensureVendorMarginProtectionSchema();
+  await ensureOperatorStocksSetup();
+
+  const uid = Number(userId);
+  const [[ruleRows], [switchRows], [stockRows], [liveMarginRows]] = await Promise.all([
+    pool.execute(
+      `SELECT id, user_id, operator_id, margin_percent, is_active, fix_margin, updated_at
+       FROM user_required_margins
+       WHERE user_id = ?
+       ORDER BY updated_at DESC, id DESC`,
+      [uid]
+    ),
+    pool.execute('SELECT operator_code, is_enabled FROM operator_switches'),
+    pool.execute(
+      `SELECT UPPER(TRIM(operator)) AS operator_code,
+              COALESCE(SUM(GREATEST(available_stock, 0)), 0) AS total_stock,
+              MAX(margin_percent) AS max_raw_margin
+       FROM operator_stocks
+       WHERE status = 'ACTIVE'
+       GROUP BY UPPER(TRIM(operator))`
+    ),
+    pool.execute(
+      `SELECT UPPER(TRIM(vom.operator_code)) AS operator_code,
+              MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)) AS max_raw_margin
+       FROM vendors v
+       JOIN vendor_operator_margins vom ON vom.vendor_id = v.id
+       LEFT JOIN vendor_live_margins vlm
+         ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = UPPER(TRIM(vom.operator_code))
+       WHERE v.is_active = 1
+         AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
+         AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
+       GROUP BY UPPER(TRIM(vom.operator_code))`
+    ),
+  ]);
+
+  const switchByOp = new Map(
+    switchRows.map((r) => [normalizeOperator(r.operator_code), Boolean(r.is_enabled)])
+  );
+  const stockByOp = new Map(
+    stockRows.map((r) => [
+      normalizeOperator(r.operator_code),
+      {
+        totalStock: Number(Number(r.total_stock || 0).toFixed(2)),
+        rawMargin: parseFloatMargin(r.max_raw_margin),
+      },
+    ])
+  );
+  const liveRawByOp = new Map();
+  for (const r of liveMarginRows) {
+    liveRawByOp.set(normalizeOperator(r.operator_code), parseFloatMargin(r.max_raw_margin));
+  }
+
+  function buildLiveMeta(opCode) {
+    const op = normalizeOperator(opCode);
+    const isEnabled = switchByOp.has(op) ? switchByOp.get(op) : true;
+    const stockInfo = stockByOp.get(op);
+    const availableStock = stockInfo ? stockInfo.totalStock : 0;
+    const rawBest = Math.max(liveRawByOp.get(op) || 0, stockInfo?.rawMargin || 0);
+    return {
+      operator_id: op,
+      operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
+      admin_status: isEnabled ? 'Active' : 'Down',
+      available_stock: availableStock,
+      available_margin: calculateUserMargin(rawBest),
+    };
+  }
+
+  const ruleOpSet = new Set(ruleRows.map((r) => normalizeOperator(r.operator_id)));
+  const allOps = Array.from(
+    new Set([
+      ...STANDARD_OPERATORS,
+      ...Array.from(switchByOp.keys()),
+      ...Array.from(stockByOp.keys()),
+      ...Array.from(ruleOpSet),
+    ])
+  );
+
+  const operators = allOps.map((op) => ({
+    ...buildLiveMeta(op),
+    has_rule: ruleOpSet.has(op),
+  }));
+
+  const rules = ruleRows.map((r) => {
+    const live = buildLiveMeta(r.operator_id);
+    return {
+      id: Number(r.id),
+      user_id: Number(r.user_id),
+      operator_id: live.operator_id,
+      operator_name: live.operator_name,
+      margin_percent: Number(parseFloatMargin(r.margin_percent).toFixed(4)),
+      is_active: Boolean(r.is_active),
+      fix_margin: Boolean(r.fix_margin),
+      admin_status: live.admin_status,
+      available_stock: live.available_stock,
+      available_margin: live.available_margin,
+      updated_at: r.updated_at,
+    };
+  });
+
+  const legacyProfile = await getUserRequiredMarginProfile(uid);
+
+  return {
+    rules,
+    operators,
+    default_required_margin: legacyProfile.default_required_margin,
+  };
+}
+
+async function createUserRequiredMargin({
+  userId,
+  operatorId,
+  marginPercent,
+  isActive = true,
+  fixMargin = false,
+}) {
+  await ensureVendorMarginProtectionSchema();
+  const uid = Number(userId);
+  const op = normalizeOperator(operatorId).slice(0, 50);
+  if (!op) {
+    throw new Error('Operator is required');
+  }
+  const parsedMargin = Number.parseFloat(marginPercent);
+  if (!Number.isFinite(parsedMargin) || parsedMargin < 0 || parsedMargin > 100) {
+    throw new Error('margin_percent must be between 0 and 100');
+  }
+
+  await pool.execute(
+    `INSERT INTO user_required_margins (user_id, operator_id, margin_percent, is_active, fix_margin)
+     VALUES (?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       margin_percent = VALUES(margin_percent),
+       is_active = VALUES(is_active),
+       fix_margin = VALUES(fix_margin)`,
+    [uid, op, Number(parsedMargin.toFixed(4)), isActive ? 1 : 0, fixMargin ? 1 : 0]
+  );
+
+  const list = await listUserRequiredMargins(uid);
+  const rule = list.rules.find((r) => r.operator_id === op) || null;
+  return { rule, ...list };
+}
+
+async function updateUserRequiredMargin({
+  userId,
+  ruleId,
+  operatorId,
+  marginPercent,
+  isActive,
+  fixMargin,
+}) {
+  await ensureVendorMarginProtectionSchema();
+  const uid = Number(userId);
+  const rid = Number(ruleId);
+  if (!Number.isInteger(rid) || rid <= 0) {
+    return null;
+  }
+
+  const [existingRows] = await pool.execute(
+    'SELECT * FROM user_required_margins WHERE id = ? AND user_id = ? LIMIT 1',
+    [rid, uid]
+  );
+  if (existingRows.length === 0) {
+    return null;
+  }
+  const current = existingRows[0];
+
+  const nextOp =
+    operatorId !== undefined && String(operatorId).trim() !== ''
+      ? normalizeOperator(operatorId).slice(0, 50)
+      : current.operator_id;
+
+  let nextMargin = Number(parseFloatMargin(current.margin_percent).toFixed(4));
+  if (marginPercent !== undefined && marginPercent !== null && String(marginPercent).trim() !== '') {
+    const parsed = Number.parseFloat(marginPercent);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      throw new Error('margin_percent must be between 0 and 100');
+    }
+    nextMargin = Number(parsed.toFixed(4));
+  }
+
+  const nextActive =
+    isActive !== undefined ? Boolean(isActive) : Boolean(current.is_active);
+  const nextFix =
+    fixMargin !== undefined ? Boolean(fixMargin) : Boolean(current.fix_margin);
+
+  await pool.execute(
+    `UPDATE user_required_margins
+     SET operator_id = ?, margin_percent = ?, is_active = ?, fix_margin = ?
+     WHERE id = ? AND user_id = ?`,
+    [nextOp, nextMargin, nextActive ? 1 : 0, nextFix ? 1 : 0, rid, uid]
+  );
+
+  const list = await listUserRequiredMargins(uid);
+  const rule = list.rules.find((r) => r.id === rid) || null;
+  return { rule, ...list };
+}
+
+async function deleteUserRequiredMargin({ userId, ruleId }) {
+  await ensureVendorMarginProtectionSchema();
+  const uid = Number(userId);
+  const rid = Number(ruleId);
+  if (!Number.isInteger(rid) || rid <= 0) {
+    return false;
+  }
+  const [res] = await pool.execute(
+    'DELETE FROM user_required_margins WHERE id = ? AND user_id = ?',
+    [rid, uid]
+  );
+  return res.affectedRows > 0;
+}
+
 module.exports = {
   getVendorEffectiveBalance,
   ensureVendorMarginProtectionSchema,
@@ -833,6 +1146,11 @@ module.exports = {
   syncVendorMarginsFromApi,
   getHighestMarginHealthyVendors,
   getEffectiveUserRequiredMargin,
+  evaluateUserRequiredMarginRule,
   getUserRequiredMarginProfile,
   updateUserRequiredMarginProfile,
+  listUserRequiredMargins,
+  createUserRequiredMargin,
+  updateUserRequiredMargin,
+  deleteUserRequiredMargin,
 };

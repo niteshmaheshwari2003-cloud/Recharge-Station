@@ -4,6 +4,10 @@ const { verifyToken, requireKycApproved } = require('../middleware/auth');
 const {
   getUserRequiredMarginProfile,
   updateUserRequiredMarginProfile,
+  listUserRequiredMargins,
+  createUserRequiredMargin,
+  updateUserRequiredMargin,
+  deleteUserRequiredMargin,
 } = require('../services/vendorMarginService');
 
 const router = express.Router();
@@ -1518,15 +1522,134 @@ router.get('/dashboard-summary', async (req, res) => {
 });
 
 // ============================================================================
-// 7. USER REQUIRED MARGIN SETTINGS (DEFAULT & PER-OPERATOR)
+// 7. USER REQUIRED MARGIN RULES (user_required_margins CRUD + GLOBAL SETTINGS)
 // ============================================================================
+async function handleListRequiredMargins(req, res) {
+  try {
+    const data = await listUserRequiredMargins(req.user.id);
+    return res.status(200).json({
+      status: 'OK',
+      ...data,
+    });
+  } catch (err) {
+    console.error('List required margins error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+}
+
+async function handleCreateRequiredMargin(req, res) {
+  try {
+    const operatorId = req.body?.operator_id ?? req.body?.operator_code ?? req.body?.operator;
+    const marginPercent = req.body?.margin_percent ?? req.body?.required_margin;
+    const isActive =
+      req.body?.is_active !== undefined
+        ? req.body.is_active === true || req.body.is_active === 1 || req.body.is_active === '1' || req.body.is_active === 'true'
+        : true;
+    const fixMargin =
+      req.body?.fix_margin !== undefined
+        ? req.body.fix_margin === true || req.body.fix_margin === 1 || req.body.fix_margin === '1' || req.body.fix_margin === 'true'
+        : false;
+
+    const result = await createUserRequiredMargin({
+      userId: req.user.id,
+      operatorId,
+      marginPercent,
+      isActive,
+      fixMargin,
+    });
+    return res.status(201).json({
+      status: 'OK',
+      message: `Saved required margin rule for ${result.rule?.operator_id || operatorId}.`,
+      ...result,
+    });
+  } catch (err) {
+    if (err.message && (err.message.includes('required') || err.message.includes('between 0 and 100'))) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
+    console.error('Create required margin error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+}
+
+async function handleUpdateRequiredMarginById(req, res) {
+  const ruleId = Number(req.params.id);
+  if (!Number.isInteger(ruleId) || ruleId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid margin rule ID is required' });
+  }
+
+  try {
+    const operatorId = req.body?.operator_id ?? req.body?.operator_code ?? req.body?.operator;
+    const marginPercent = req.body?.margin_percent ?? req.body?.required_margin;
+    const isActive =
+      req.body?.is_active !== undefined
+        ? req.body.is_active === true || req.body.is_active === 1 || req.body.is_active === '1' || req.body.is_active === 'true'
+        : undefined;
+    const fixMargin =
+      req.body?.fix_margin !== undefined
+        ? req.body.fix_margin === true || req.body.fix_margin === 1 || req.body.fix_margin === '1' || req.body.fix_margin === 'true'
+        : undefined;
+
+    const result = await updateUserRequiredMargin({
+      userId: req.user.id,
+      ruleId,
+      operatorId,
+      marginPercent,
+      isActive,
+      fixMargin,
+    });
+    if (!result) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Margin rule not found' });
+    }
+    return res.status(200).json({
+      status: 'OK',
+      message: `Updated required margin for ${result.rule?.operator_id || 'operator'}.`,
+      ...result,
+    });
+  } catch (err) {
+    if (err.message && err.message.includes('between 0 and 100')) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
+    console.error('Update required margin error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+}
+
+async function handleDeleteRequiredMarginById(req, res) {
+  const ruleId = Number(req.params.id);
+  if (!Number.isInteger(ruleId) || ruleId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid margin rule ID is required' });
+  }
+
+  try {
+    const deleted = await deleteUserRequiredMargin({
+      userId: req.user.id,
+      ruleId,
+    });
+    if (!deleted) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Margin rule not found' });
+    }
+    const list = await listUserRequiredMargins(req.user.id);
+    return res.status(200).json({
+      status: 'OK',
+      message: 'Required margin rule deleted.',
+      ...list,
+    });
+  } catch (err) {
+    console.error('Delete required margin error:', err);
+    return res.status(500).json({ status: 'ERROR', message: 'Internal server error' });
+  }
+}
+
 async function handleGetMarginSettings(req, res) {
   try {
     const profile = await getUserRequiredMarginProfile(req.user.id);
+    const rulesData = await listUserRequiredMargins(req.user.id);
     return res.status(200).json({
       status: 'OK',
       global_required_margin: profile.default_required_margin,
       ...profile,
+      rules: rulesData.rules,
+      catalog_operators: rulesData.operators,
     });
   } catch (err) {
     console.error('Get margin settings error:', err);
@@ -1574,8 +1697,11 @@ async function handlePutMarginSettings(req, res) {
   }
 }
 
-router.get('/required-margins', handleGetMarginSettings);
+router.get('/required-margins', handleListRequiredMargins);
+router.post('/required-margins', handleCreateRequiredMargin);
 router.put('/required-margins', handlePutMarginSettings);
+router.put('/required-margins/:id', handleUpdateRequiredMarginById);
+router.delete('/required-margins/:id', handleDeleteRequiredMarginById);
 router.get('/margin-settings', handleGetMarginSettings);
 router.put('/margin-settings', handlePutMarginSettings);
 

@@ -1,50 +1,99 @@
 import { useCallback, useEffect, useState } from 'react';
 import client from '../../api/client';
 import { getSocket } from '../../socket';
-import { getApiErrorMessage } from '../../utils/formatters';
+import { formatINR, getApiErrorMessage } from '../../utils/formatters';
 
-const OPERATOR_LABELS = {
-  JIO: 'Jio',
-  AIRTEL: 'Airtel',
-  VI: 'Vi',
-  BSNL: 'BSNL',
-  BSNL_SPECIAL: 'BSNL Special',
-  TATASKY: 'Tata Play',
-  DISHTV: 'DishTV',
-  D2H: 'Videocon d2h',
-  AIRTEL_DTH: 'Airtel Digital TV',
-  SUN_DIRECT: 'Sun Direct',
+const OPERATOR_META = {
+  AIRTEL: { name: 'Airtel', short: 'airtel', bg: 'bg-red-600 text-white' },
+  JIO: { name: 'Reliance Jio', short: 'Jio', bg: 'bg-blue-700 text-white' },
+  VI: { name: 'Vi', short: 'Vi', bg: 'bg-rose-600 text-white' },
+  BSNL: { name: 'BSNL', short: 'BSNL', bg: 'bg-sky-600 text-white' },
+  BSNL_TT: { name: 'BSNL Talktime', short: 'BSNL', bg: 'bg-sky-600 text-white' },
+  BSNL_STV: { name: 'BSNL Special', short: 'STV', bg: 'bg-teal-600 text-white' },
+  TATASKY: { name: 'Tata Play', short: 'TATA', bg: 'bg-fuchsia-700 text-white' },
+  DISHTV: { name: 'DishTV', short: 'dish', bg: 'bg-orange-500 text-white' },
+  D2H: { name: 'Videocon d2h', short: 'd2h', bg: 'bg-purple-600 text-white' },
+  AIRTEL_DTH: { name: 'Airtel Digital TV', short: 'DTH', bg: 'bg-red-700 text-white' },
+  SUN_DIRECT: { name: 'Sun Direct', short: 'SUN', bg: 'bg-amber-400 text-slate-950' },
 };
 
-export default function MarginSettingsSection({ onBanner }) {
-  const [globalRequiredMargin, setGlobalRequiredMargin] = useState('0');
-  const [operators, setOperators] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [savingGlobal, setSavingGlobal] = useState(false);
-  const [savingOp, setSavingOp] = useState('');
-  const [savingAll, setSavingAll] = useState(false);
+function OperatorLogoBadge({ operatorId, operatorName }) {
+  const code = String(operatorId || '').trim().toUpperCase();
+  const meta = OPERATOR_META[code] || {
+    name: operatorName || code || 'Operator',
+    short: (code || 'OP').slice(0, 4),
+    bg: 'bg-indigo-600 text-white',
+  };
+  return (
+    <div className="inline-flex items-center gap-2.5">
+      <span
+        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[10px] font-extrabold tracking-tight shadow-sm ${meta.bg}`}
+      >
+        {meta.short}
+      </span>
+      <div>
+        <div className="font-bold text-slate-900">{operatorName || meta.name}</div>
+        <div className="text-[10px] font-mono text-slate-500">{code}</div>
+      </div>
+    </div>
+  );
+}
 
-  const loadSettings = useCallback(
+function ToggleSwitch({ checked, onChange, disabled, labelOn = 'On', labelOff = 'Off', color = 'purple' }) {
+  const activeBg = color === 'purple' ? 'bg-purple-600' : 'bg-indigo-600';
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      disabled={disabled}
+      onClick={onChange}
+      className={`inline-flex items-center gap-1.5 rounded-full p-0.5 pr-2.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+        checked ? `${activeBg} text-white` : 'bg-slate-200 text-slate-600'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-0.5' : 'translate-x-0'
+        }`}
+      />
+      <span>{checked ? labelOn : labelOff}</span>
+    </button>
+  );
+}
+
+export default function MarginSettingsSection({ onBanner }) {
+  const [rules, setRules] = useState([]);
+  const [operators, setOperators] = useState([]);
+  const [globalRequiredMargin, setGlobalRequiredMargin] = useState('0');
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState('');
+
+  // Add / Update Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState(null);
+  const [formOperatorId, setFormOperatorId] = useState('AIRTEL');
+  const [formMargin, setFormMargin] = useState('1.50');
+  const [formActive, setFormActive] = useState(true);
+  const [formFixMargin, setFormFixMargin] = useState(false);
+  const [savingModal, setSavingModal] = useState(false);
+  const [savingGlobal, setSavingGlobal] = useState(false);
+
+  const loadRules = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
       try {
-        const { data } = await client.get('/user/margin-settings');
-        const globalVal = data.global_required_margin ?? data.default_required_margin ?? 0;
-        setGlobalRequiredMargin(String(globalVal));
-        setOperators(
-          (data.operators || []).map((item) => ({
-            ...item,
-            draft:
-              item.required_margin !== null && item.required_margin !== undefined
-                ? String(item.required_margin)
-                : '',
-          }))
-        );
+        const { data } = await client.get('/user/required-margins');
+        setRules(data.rules || []);
+        setOperators(data.operators || []);
+        if (data.default_required_margin !== undefined) {
+          setGlobalRequiredMargin(String(data.default_required_margin));
+        }
       } catch (err) {
         if (!silent) {
           onBanner?.({
             type: 'error',
-            text: getApiErrorMessage(err, 'Failed to load margin settings'),
+            text: getApiErrorMessage(err, 'Failed to load required margin rules'),
           });
         }
       } finally {
@@ -55,33 +104,133 @@ export default function MarginSettingsSection({ onBanner }) {
   );
 
   useEffect(() => {
-    loadSettings();
-  }, [loadSettings]);
+    loadRules();
+  }, [loadRules]);
 
   useEffect(() => {
     const sock = getSocket();
     if (!sock) return undefined;
-    const onLiveMarginChange = () => loadSettings({ silent: true });
-    sock.on('margin:updated', onLiveMarginChange);
-    sock.on('stock:updated', onLiveMarginChange);
+    const onLiveChange = () => loadRules({ silent: true });
+    sock.on('margin:updated', onLiveChange);
+    sock.on('stock:updated', onLiveChange);
     return () => {
-      sock.off('margin:updated', onLiveMarginChange);
-      sock.off('stock:updated', onLiveMarginChange);
+      sock.off('margin:updated', onLiveChange);
+      sock.off('stock:updated', onLiveChange);
     };
-  }, [loadSettings]);
+  }, [loadRules]);
 
-  function applyProfileResponse(data) {
-    const globalVal = data.global_required_margin ?? data.default_required_margin ?? 0;
-    setGlobalRequiredMargin(String(globalVal));
-    setOperators(
-      (data.operators || []).map((item) => ({
-        ...item,
-        draft:
-          item.required_margin !== null && item.required_margin !== undefined
-            ? String(item.required_margin)
-            : '',
-      }))
-    );
+  function openAddModal() {
+    const firstAvailableOp =
+      operators.find((o) => !o.has_rule)?.operator_id || operators[0]?.operator_id || 'AIRTEL';
+    setEditingRule(null);
+    setFormOperatorId(firstAvailableOp);
+    setFormMargin('1.50');
+    setFormActive(true);
+    setFormFixMargin(false);
+    setModalOpen(true);
+  }
+
+  function openUpdateModal(rule) {
+    setEditingRule(rule);
+    setFormOperatorId(rule.operator_id);
+    setFormMargin(Number(rule.margin_percent || 0).toFixed(2));
+    setFormActive(Boolean(rule.is_active));
+    setFormFixMargin(Boolean(rule.fix_margin));
+    setModalOpen(true);
+  }
+
+  async function handleSaveModal(e) {
+    e.preventDefault();
+    setSavingModal(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const marginVal = Number.parseFloat(formMargin);
+      if (!Number.isFinite(marginVal) || marginVal < 0 || marginVal > 100) {
+        onBanner?.({ type: 'error', text: 'Please enter a valid Margin (%) between 0 and 100.' });
+        setSavingModal(false);
+        return;
+      }
+
+      const payload = {
+        operator_id: formOperatorId,
+        margin_percent: marginVal,
+        is_active: formActive,
+        fix_margin: formFixMargin,
+      };
+
+      const { data } = editingRule
+        ? await client.put(`/user/required-margins/${editingRule.id}`, payload)
+        : await client.post('/user/required-margins', payload);
+
+      setRules(data.rules || []);
+      setOperators(data.operators || []);
+      setModalOpen(false);
+      onBanner?.({
+        type: 'success',
+        text: data.message || 'Required margin rule saved.',
+      });
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to save required margin rule'),
+      });
+    } finally {
+      setSavingModal(false);
+    }
+  }
+
+  async function handleToggleField(rule, field) {
+    const key = `${rule.id}-${field}`;
+    setBusyKey(key);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.put(`/user/required-margins/${rule.id}`, {
+        [field]: !rule[field],
+      });
+      setRules(data.rules || []);
+      setOperators(data.operators || []);
+      onBanner?.({
+        type: 'success',
+        text: data.message || `Updated ${rule.operator_id}.`,
+      });
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to update rule'),
+      });
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  async function handleDelete(rule) {
+    if (
+      !window.confirm(
+        `Delete Required Margin rule for ${rule.operator_name || rule.operator_id} (${Number(
+          rule.margin_percent
+        ).toFixed(2)} %)?`
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`del-${rule.id}`);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.delete(`/user/required-margins/${rule.id}`);
+      setRules(data.rules || []);
+      setOperators(data.operators || []);
+      onBanner?.({
+        type: 'success',
+        text: data.message || `Deleted rule for ${rule.operator_id}.`,
+      });
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to delete rule'),
+      });
+    } finally {
+      setBusyKey('');
+    }
   }
 
   async function handleSaveGlobal(e) {
@@ -91,251 +240,145 @@ export default function MarginSettingsSection({ onBanner }) {
     try {
       const parsedVal =
         globalRequiredMargin.trim() === '' ? 0 : Number.parseFloat(globalRequiredMargin);
-      const { data } = await client.put('/user/margin-settings', {
+      await client.put('/user/margin-settings', {
         global_required_margin: parsedVal,
       });
-      applyProfileResponse(data);
       onBanner?.({
         type: 'success',
-        text: `Global Required Margin saved (${Number(parsedVal || 0).toFixed(2)}%).`,
+        text: `Global fallback required margin saved (${Number(parsedVal || 0).toFixed(2)}%).`,
       });
     } catch (err) {
       onBanner?.({
         type: 'error',
-        text: getApiErrorMessage(err, 'Failed to save Global Required Margin'),
+        text: getApiErrorMessage(err, 'Failed to save global required margin'),
       });
     } finally {
       setSavingGlobal(false);
     }
   }
 
-  async function handleSaveSingleOperator(row) {
-    setSavingOp(row.operator_code);
-    onBanner?.({ type: '', text: '' });
-    try {
-      const parsedOpVal = row.draft.trim() === '' ? null : Number.parseFloat(row.draft);
-      const { data } = await client.put('/user/margin-settings', {
-        operators: [
-          {
-            operator_code: row.operator_code,
-            required_margin: parsedOpVal,
-          },
-        ],
-      });
-      applyProfileResponse(data);
-      onBanner?.({
-        type: 'success',
-        text:
-          parsedOpVal === null
-            ? `${row.operator_code} override cleared (using Global ${Number(
-                globalRequiredMargin || 0
-              ).toFixed(2)}%).`
-            : `Saved ${row.operator_code} Required Margin: ${Number(parsedOpVal).toFixed(2)}%.`,
-      });
-    } catch (err) {
-      onBanner?.({
-        type: 'error',
-        text: getApiErrorMessage(err, `Failed to save ${row.operator_code} required margin`),
-      });
-    } finally {
-      setSavingOp('');
-    }
-  }
-
-  async function handleSaveAll(e) {
-    e.preventDefault();
-    setSavingAll(true);
-    onBanner?.({ type: '', text: '' });
-    try {
-      const parsedGlobal =
-        globalRequiredMargin.trim() === '' ? 0 : Number.parseFloat(globalRequiredMargin);
-      const { data } = await client.put('/user/margin-settings', {
-        global_required_margin: parsedGlobal,
-        operators: operators.map((o) => ({
-          operator_code: o.operator_code,
-          required_margin: o.draft.trim() === '' ? null : Number.parseFloat(o.draft),
-        })),
-      });
-      applyProfileResponse(data);
-      onBanner?.({
-        type: 'success',
-        text: 'All Global and Per-Operator Required Margin settings saved.',
-      });
-    } catch (err) {
-      onBanner?.({
-        type: 'error',
-        text: getApiErrorMessage(err, 'Failed to save margin settings'),
-      });
-    } finally {
-      setSavingAll(false);
-    }
-  }
+  const selectedOpMeta = operators.find((o) => o.operator_id === formOperatorId);
 
   return (
-    <div className="space-y-6">
-      <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5">
+      {/* Header Bar with Top-Right Blue Add Margin + Button */}
+      <div className="rounded-xl bg-white border border-slate-200 shadow-sm px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-base font-bold text-slate-900">Margin Settings (Required Margin)</h1>
-          <p className="mt-1 text-xs font-medium text-indigo-900">
+          <h1 className="text-base font-bold text-slate-900">
+            Margin Settings / Required Margin
+          </h1>
+          <p className="mt-1 text-xs text-slate-600">
             If available margin drops below your required margin, the recharge will fail
             automatically without debiting your wallet.
           </p>
         </div>
+
         <button
           type="button"
-          onClick={() => loadSettings()}
-          className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+          onClick={openAddModal}
+          className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"
         >
-          ↻ Refresh Live Margins
+          Add Margin +
         </button>
       </div>
 
-      {/* Global Required Margin Card */}
-      <form
-        onSubmit={handleSaveGlobal}
-        className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm flex flex-wrap items-end justify-between gap-4"
-      >
-        <div>
-          <label className="block text-sm font-bold text-slate-900">
-            Global Required Margin (%)
-          </label>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Default minimum margin applied across all operators unless an operator override is set
-            below.
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <div className="relative">
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
-              value={globalRequiredMargin}
-              onChange={(e) => setGlobalRequiredMargin(e.target.value)}
-              placeholder="0.00"
-              className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-indigo-500 focus:outline-none"
-            />
-            <span className="pointer-events-none absolute right-3 top-2 text-xs font-semibold text-slate-400">
-              %
-            </span>
+      {/* Main 7-Column Operator-Wise Required Margin Table */}
+      <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+        {loading ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            Loading required margin rules...
           </div>
-          <button
-            type="submit"
-            disabled={savingGlobal || loading}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {savingGlobal ? 'Saving...' : 'Save'}
-          </button>
-        </div>
-      </form>
-
-      {/* Per-Operator Required Margin Table */}
-      <form
-        onSubmit={handleSaveAll}
-        className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden"
-      >
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Per-Operator Required Margin</h2>
+        ) : rules.length === 0 ? (
+          <div className="py-12 px-4 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-700">
+              No operator required margin rules configured yet.
+            </p>
             <p className="text-xs text-slate-500">
-              Compare your live Available Margin with your Required Margin (%) threshold per
-              operator. Leave blank to inherit the Global setting.
+              Click <strong>Add Margin +</strong> to set a minimum margin or fixed margin per operator.
             </p>
           </div>
-          <button
-            type="submit"
-            disabled={savingAll || loading}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            {savingAll ? 'Saving All...' : 'Save All'}
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="py-10 text-center text-sm text-slate-500">
-            Loading operator margin settings...
-          </div>
-        ) : operators.length === 0 ? (
-          <div className="py-10 text-center text-sm text-slate-500">No active operators found.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <table className="min-w-full divide-y divide-slate-200 text-xs">
               <thead className="bg-slate-50">
                 <tr>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Operator</th>
-                  <th className="px-4 py-3 text-right font-semibold text-slate-600">
-                    Available Margin
-                  </th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">
-                    Required Margin (%)
-                  </th>
-                  <th className="px-4 py-3 text-left font-semibold text-slate-600">Status</th>
-                  <th className="px-4 py-3 text-right font-semibold text-slate-600">Action</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Operator</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Margin</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Admin Status</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Available Stock</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Status</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-600">Fix Margin</th>
+                  <th className="px-4 py-3 text-right font-bold text-slate-600">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {operators.map((row) => {
-                  const globalNum = Number.parseFloat(globalRequiredMargin || 0) || 0;
-                  const effectiveReq =
-                    row.draft.trim() !== '' ? Number.parseFloat(row.draft) || 0 : globalNum;
-                  const available = Number.parseFloat(row.live_user_margin || 0);
-                  const willPass = available >= effectiveReq;
-                  const opLabel = OPERATOR_LABELS[row.operator_code] || row.operator_code;
-
+                {rules.map((row) => {
+                  const statusBusy = busyKey === `${row.id}-is_active`;
+                  const fixBusy = busyKey === `${row.id}-fix_margin`;
+                  const delBusy = busyKey === `del-${row.id}`;
                   return (
-                    <tr key={row.operator_code} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-slate-900">{opLabel}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {row.operator_code}
+                    <tr key={row.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <OperatorLogoBadge
+                          operatorId={row.operator_id}
+                          operatorName={row.operator_name}
+                        />
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="font-mono text-sm font-extrabold text-slate-900">
+                          {Number(row.margin_percent || 0).toFixed(2)} %
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          Live Available: {Number(row.available_margin || 0).toFixed(2)}%
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-indigo-700">
-                        {available.toFixed(2)}%
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                            row.admin_status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {row.admin_status || 'Active'}
+                        </span>
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="0.01"
-                            value={row.draft}
-                            placeholder={`Global (${globalNum.toFixed(2)}%)`}
-                            onChange={(e) =>
-                              setOperators((prev) =>
-                                prev.map((item) =>
-                                  item.operator_code === row.operator_code
-                                    ? { ...item, draft: e.target.value }
-                                    : item
-                                )
-                              )
-                            }
-                            className="w-40 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono focus:border-indigo-500 focus:outline-none"
-                          />
-                          <span className="text-xs text-slate-500">%</span>
-                        </div>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex items-center rounded-full bg-emerald-100 border border-emerald-200 px-3 py-0.5 font-mono text-[11px] font-bold text-emerald-800">
+                          {formatINR(row.available_stock || 0)}
+                        </span>
                       </td>
-                      <td className="px-4 py-3">
-                        {willPass ? (
-                          <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                            Allowed ({available.toFixed(2)}% ≥ {effectiveReq.toFixed(2)}%)
-                          </span>
-                        ) : (
-                          <span className="inline-flex rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
-                            Will Reject ({available.toFixed(2)}% &lt; {effectiveReq.toFixed(2)}%)
-                          </span>
-                        )}
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <ToggleSwitch
+                          checked={Boolean(row.is_active)}
+                          disabled={statusBusy}
+                          onChange={() => handleToggleField(row, 'is_active')}
+                          color="purple"
+                        />
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <ToggleSwitch
+                          checked={Boolean(row.fix_margin)}
+                          disabled={fixBusy}
+                          onChange={() => handleToggleField(row, 'fix_margin')}
+                          color="purple"
+                        />
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
                         <button
                           type="button"
-                          disabled={savingOp === row.operator_code || savingAll}
-                          onClick={() => handleSaveSingleOperator(row)}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                          onClick={() => openUpdateModal(row)}
+                          className="rounded-lg bg-purple-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-purple-700"
                         >
-                          {savingOp === row.operator_code ? 'Saving...' : 'Save'}
+                          Update
+                        </button>
+                        <button
+                          type="button"
+                          disabled={delBusy}
+                          onClick={() => handleDelete(row)}
+                          className="rounded-lg bg-purple-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-purple-800 disabled:opacity-50"
+                        >
+                          {delBusy ? 'Deleting...' : 'Delete'}
                         </button>
                       </td>
                     </tr>
@@ -345,7 +388,134 @@ export default function MarginSettingsSection({ onBanner }) {
             </table>
           </div>
         )}
+      </div>
+
+      {/* Compact Global Fallback Card */}
+      <form
+        onSubmit={handleSaveGlobal}
+        className="rounded-xl bg-white border border-slate-200 shadow-sm px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+      >
+        <div className="text-xs text-slate-600">
+          <span className="font-bold text-slate-800">Global Default Required Margin (%):</span>{' '}
+          Used for operators that do not have an active rule above (also overridable per API call via{' '}
+          <code className="font-mono">min_margin</code>).
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min="0"
+            max="100"
+            step="0.01"
+            value={globalRequiredMargin}
+            onChange={(e) => setGlobalRequiredMargin(e.target.value)}
+            className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono focus:border-purple-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={savingGlobal}
+            className="rounded-lg bg-purple-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-purple-700 disabled:opacity-50"
+          >
+            {savingGlobal ? 'Saving...' : 'Save'}
+          </button>
+        </div>
       </form>
+
+      {/* Add / Update Margin Modal */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">
+                {editingRule ? `Update Margin · ${editingRule.operator_name || editingRule.operator_id}` : 'Add Required Margin'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 font-bold text-base leading-none"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveModal} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Operator</label>
+                <select
+                  value={formOperatorId}
+                  disabled={Boolean(editingRule)}
+                  onChange={(e) => setFormOperatorId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
+                >
+                  {operators.map((op) => (
+                    <option key={op.operator_id} value={op.operator_id}>
+                      {op.operator_name} ({op.operator_id}) — Avail: {Number(op.available_margin || 0).toFixed(2)}%
+                    </option>
+                  ))}
+                </select>
+                {selectedOpMeta && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Admin Status: <strong>{selectedOpMeta.admin_status}</strong> · Available Stock:{' '}
+                    <strong>{formatINR(selectedOpMeta.available_stock)}</strong> · Live Margin:{' '}
+                    <strong>{Number(selectedOpMeta.available_margin || 0).toFixed(2)}%</strong>
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Margin (%)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  required
+                  value={formMargin}
+                  onChange={(e) => setFormMargin(e.target.value)}
+                  placeholder="1.50"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="rounded-lg border border-slate-200 px-3 py-2.5 flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Status</span>
+                  <ToggleSwitch
+                    checked={formActive}
+                    onChange={() => setFormActive((prev) => !prev)}
+                    color="purple"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-slate-200 px-3 py-2.5 flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">Fix Margin</span>
+                  <ToggleSwitch
+                    checked={formFixMargin}
+                    onChange={() => setFormFixMargin((prev) => !prev)}
+                    color="purple"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingModal}
+                  className="rounded-lg bg-blue-600 px-5 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingModal ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

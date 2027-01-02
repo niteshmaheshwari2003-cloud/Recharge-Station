@@ -11,7 +11,7 @@ const {
   reserveAndDeductStockInTx,
 } = require('./stockService');
 const { buildRoutingPlan } = require('./routingService');
-const { getEffectiveUserRequiredMargin } = require('./vendorMarginService');
+const { evaluateUserRequiredMarginRule } = require('./vendorMarginService');
 const { emitRechargeUpdated } = require('./socketService');
 const { ensureDispatchColumns } = require('./dispatchService');
 
@@ -241,19 +241,14 @@ async function executeRechargeRequest({
     }
 
     const financials = calculateRechargeFinancials(cleanAmount, rawVendorMargin);
-    const {
-      vendor_margin: vendorMargin,
-      user_margin: userMargin,
-      commission_amt: commissionAmt,
-      charged_amt: chargedAmt,
-      vendor_comm: vendorComm,
-      admin_profit: adminProfit,
-    } = financials;
+    const availableUserMargin = financials.user_margin;
+    const vendorMargin = financials.vendor_margin;
+    const vendorComm = financials.vendor_comm;
 
-    // Enforce user's per-operator / default / request-level required_margin before deducting wallet
-    let reqMarginMeta;
+    // Enforce user_required_margins (is_active / fix_margin) and optional API min_margin before deducting wallet
+    let ruleOutcome;
     try {
-      reqMarginMeta = await getEffectiveUserRequiredMargin({
+      ruleOutcome = await evaluateUserRequiredMarginRule({
         userId,
         operatorCode,
         overrideMinMargin: minMargin,
@@ -270,29 +265,80 @@ async function executeRechargeRequest({
       );
     }
 
-    const effectiveRequiredMargin = Number(reqMarginMeta.effectiveRequiredMargin || 0);
-    if (userMargin < effectiveRequiredMargin) {
+    if (ruleOutcome.foundActiveRule) {
+      if (availableUserMargin < ruleOutcome.requiredMargin) {
+        await conn.rollback();
+        throw new RechargeRequestError(
+          400,
+          'FAILED',
+          `Available margin (${availableUserMargin}%) is less than your required margin (${ruleOutcome.requiredMargin}%)`,
+          {
+            user_margin: availableUserMargin,
+            required_margin: ruleOutcome.requiredMargin,
+            margin_source: ruleOutcome.source,
+            operator: operatorCode,
+          },
+          'MARGIN_BELOW_REQUIRED'
+        );
+      }
+    } else if (
+      ruleOutcome.fallbackRequiredMargin > 0 &&
+      availableUserMargin < ruleOutcome.fallbackRequiredMargin
+    ) {
       await conn.rollback();
       throw new RechargeRequestError(
         400,
         'FAILED',
-        `Available margin (${userMargin}%) is below your required margin (${effectiveRequiredMargin}%)`,
+        `Available margin (${availableUserMargin}%) is less than your required margin (${ruleOutcome.fallbackRequiredMargin}%)`,
         {
-          user_margin: userMargin,
-          required_margin: effectiveRequiredMargin,
-          margin_source: reqMarginMeta.source,
+          user_margin: availableUserMargin,
+          required_margin: ruleOutcome.fallbackRequiredMargin,
+          margin_source: ruleOutcome.source,
           operator: operatorCode,
         },
         'MARGIN_BELOW_REQUIRED'
       );
     }
 
+    if (
+      ruleOutcome.overrideMinMargin !== null &&
+      availableUserMargin < ruleOutcome.overrideMinMargin
+    ) {
+      await conn.rollback();
+      throw new RechargeRequestError(
+        400,
+        'FAILED',
+        `Available margin (${availableUserMargin}%) is less than your required margin (${ruleOutcome.overrideMinMargin}%)`,
+        {
+          user_margin: availableUserMargin,
+          required_margin: ruleOutcome.overrideMinMargin,
+          margin_source: 'REQUEST_PARAM',
+          operator: operatorCode,
+        },
+        'MARGIN_BELOW_REQUIRED'
+      );
+    }
+
+    // Apply fix_margin if active rule has fix_margin = 1; otherwise use available user_margin
+    const appliedUserMargin =
+      ruleOutcome.foundActiveRule && ruleOutcome.fixMargin
+        ? ruleOutcome.requiredMargin
+        : availableUserMargin;
+    const userMargin = Number(Number.parseFloat(appliedUserMargin).toFixed(4));
+    const commissionAmt = Number(((cleanAmount * userMargin) / 100).toFixed(4));
+    const chargedAmt = Number(Math.max(0, cleanAmount - commissionAmt).toFixed(4));
+    const adminProfit = Number((vendorComm - commissionAmt).toFixed(4));
+
     const routingLabel = selectedVendor
       ? `${selectedVendor.name} (#${selectedVendor.id})`
       : 'Demo / No Active Vendor';
     const routingModeLabel =
       preHitPlan.autoSwitchHighestMargin === false ? 'PRIORITY' : 'HIGHEST_MARGIN_AUTO';
-    const routingDecision = `${routingLabel} | Vendor Margin: ${vendorMargin}% | Spread: ${PLATFORM_SPREAD_PERCENT}% | User Margin: ${userMargin}% | Mode: ${routingModeLabel}`;
+    const fixedSuffix =
+      ruleOutcome.foundActiveRule && ruleOutcome.fixMargin
+        ? ` (Fixed at ${userMargin}%)`
+        : '';
+    const routingDecision = `${routingLabel} | Vendor Margin: ${vendorMargin}% | Spread: ${PLATFORM_SPREAD_PERCENT}% | User Margin: ${userMargin}%${fixedSuffix} | Mode: ${routingModeLabel}`;
 
     const minKeepBalance = Math.max(0, Number(blockAmount || 0)) - Math.max(0, Number(creditLimit || 0));
     const [updateResult] = await conn.execute(

@@ -28,7 +28,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
     try {
       const [apiRes, rmRes] = await Promise.all([
         client.get('/retailer/api-settings'),
-        client.get('/retailer/required-margins').catch(() => ({ data: {} })),
+        client.get('/user/margin-settings').catch(() => ({ data: {} })),
       ]);
       if (apiRes.data?.settings) {
         setSettings(apiRes.data.settings);
@@ -78,7 +78,7 @@ export default function RetailerApiDocsSection({ apiKey: legacyApiKey, onBanner 
     setReqMarginsSaving(true);
     onBanner?.({ type: '', text: '' });
     try {
-      const { data } = await client.put('/retailer/required-margins', {
+      const { data } = await client.put('/user/margin-settings', {
         default_required_margin:
           defaultRequiredMargin.trim() === '' ? 0 : Number.parseFloat(defaultRequiredMargin),
         operators: operatorReqRows.map((o) => ({

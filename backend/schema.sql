@@ -423,6 +423,18 @@ CREATE TABLE IF NOT EXISTS user_operator_required_margins (
   CONSTRAINT fk_uorm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS user_required_margins (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  operator_id VARCHAR(50) NOT NULL,
+  margin_percent DECIMAL(6, 4) NOT NULL DEFAULT 0.0000,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  fix_margin TINYINT(1) NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_urm_user_op (user_id, operator_id),
+  CONSTRAINT fk_user_req_margin_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 INSERT IGNORE INTO system_settings (setting_key, setting_value) VALUES
 ('admin_block_below_spread', '0'),
 ('auto_switch_highest_margin', '1');
