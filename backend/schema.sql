@@ -238,6 +238,33 @@ CREATE TABLE IF NOT EXISTS gst_invoices (
   CONSTRAINT fk_gst_invoices_user FOREIGN KEY (user_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS invoices (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  invoice_no VARCHAR(64) NOT NULL UNIQUE,
+  user_id BIGINT UNSIGNED NOT NULL,
+  month VARCHAR(7) NOT NULL,
+  gst_mode VARCHAR(32) NOT NULL DEFAULT 'P2P',
+  invoice_type VARCHAR(32) NOT NULL DEFAULT 'WITH_GST',
+  tax_type VARCHAR(32) NOT NULL DEFAULT 'INTRA_STATE',
+  buyer_state VARCHAR(64) NULL,
+  seller_state VARCHAR(64) NULL,
+  taxable_value DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  cgst_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  sgst_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  igst_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  gst_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  round_off DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  total_amount DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  wallet_credit_total DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+  fund_load_count INT NOT NULL DEFAULT 0,
+  status VARCHAR(32) NOT NULL DEFAULT 'ISSUED',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_invoices_user_month (user_id, month),
+  INDEX idx_invoices_user_month (user_id, month),
+  CONSTRAINT fk_invoices_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS system_settings (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   setting_key VARCHAR(100) NOT NULL UNIQUE,

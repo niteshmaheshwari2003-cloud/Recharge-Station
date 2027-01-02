@@ -220,6 +220,11 @@ export default function AdminDashboard() {
   const [invoiceUserId, setInvoiceUserId] = useState('');
   const [invoiceMonth, setInvoiceMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [generatingInvoice, setGeneratingInvoice] = useState(false);
+  const [batchInvoiceMonth, setBatchInvoiceMonth] = useState(() => {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  });
+  const [generatingBatchInvoices, setGeneratingBatchInvoices] = useState(false);
 
   // Quick Add User / Partner state
   const [newRetailer, setNewRetailer] = useState({
@@ -1034,6 +1039,32 @@ export default function AdminDashboard() {
       setBanner({ type: 'error', text: getApiErrorMessage(err, 'Failed to generate invoice') });
     } finally {
       setGeneratingInvoice(false);
+    }
+  }
+
+  async function handleGenerateMonthlyInvoicesBatch(e) {
+    e.preventDefault();
+    if (!batchInvoiceMonth) return;
+    setGeneratingBatchInvoices(true);
+    setBanner({ type: '', text: '' });
+    try {
+      const { data } = await client.post('/admin/invoices/generate-monthly', {
+        month: batchInvoiceMonth,
+      });
+      setBanner({
+        type: 'success',
+        text:
+          data?.message ||
+          `Generated ${data?.generated_count || 0} invoice(s) for ${batchInvoiceMonth}.`,
+      });
+      await loadAll(true);
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to generate monthly invoices'),
+      });
+    } finally {
+      setGeneratingBatchInvoices(false);
     }
   }
 
@@ -2299,51 +2330,88 @@ export default function AdminDashboard() {
 
       {activeTab === 'invoices' && (
         <div className="space-y-6">
-          <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
-            <h2 className="text-sm font-bold text-slate-900 mb-3">
-              Generate Monthly GST Invoice
-            </h2>
-            <form
-              onSubmit={handleGenerateInvoice}
-              className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
-            >
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
-                <select
-                  required
-                  value={invoiceUserId}
-                  onChange={(e) => setInvoiceUserId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                >
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      #{u.id} - {u.name} {u.email ? `(${u.email})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Billing Month
-                </label>
-                <input
-                  type="month"
-                  required
-                  value={invoiceMonth}
-                  onChange={(e) => setInvoiceMonth(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
-                />
-              </div>
-              <div>
-                <button
-                  type="submit"
-                  disabled={generatingInvoice || !invoiceUserId}
-                  className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {generatingInvoice ? 'Generating...' : 'Generate Invoice'}
-                </button>
-              </div>
-            </form>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
+              <h2 className="text-sm font-bold text-slate-900 mb-3">
+                Generate Monthly Invoice (Single Partner)
+              </h2>
+              <form
+                onSubmit={handleGenerateInvoice}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
+              >
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Partner</label>
+                  <select
+                    required
+                    value={invoiceUserId}
+                    onChange={(e) => setInvoiceUserId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  >
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        #{u.id} - {u.name} {u.email ? `(${u.email})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Billing Month
+                  </label>
+                  <input
+                    type="month"
+                    required
+                    value={invoiceMonth}
+                    onChange={(e) => setInvoiceMonth(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <button
+                    type="submit"
+                    disabled={generatingInvoice || !invoiceUserId}
+                    className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {generatingInvoice ? 'Generating...' : 'Generate Invoice'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm">
+              <h2 className="text-sm font-bold text-slate-900 mb-1">
+                Auto-Generate Monthly Invoices (All Users)
+              </h2>
+              <p className="text-xs text-slate-500 mb-3">
+                Summarizes approved wallet/fund loads per partner and locks their GST mode (P2P / WITHOUT_GST).
+              </p>
+              <form
+                onSubmit={handleGenerateMonthlyInvoicesBatch}
+                className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end"
+              >
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Target Month
+                  </label>
+                  <input
+                    type="month"
+                    required
+                    value={batchInvoiceMonth}
+                    onChange={(e) => setBatchInvoiceMonth(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <button
+                    type="submit"
+                    disabled={generatingBatchInvoices || !batchInvoiceMonth}
+                    className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {generatingBatchInvoices ? 'Generating...' : 'Generate Invoices'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
 
           <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">

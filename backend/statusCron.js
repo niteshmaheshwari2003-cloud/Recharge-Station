@@ -6,6 +6,7 @@ const pool = require('./config/db');
 const { connection } = require('./config/queue');
 const { autoResolvePendingComplaints } = require('./services/settlement');
 const { checkVendorTransactionStatus } = require('./services/statusCheckService');
+const { generateMonthlyInvoices } = require('./services/invoiceService');
 
 let isCheckingTxns = false;
 let isCheckingComplaints = false;
@@ -207,10 +208,17 @@ function startStatusCron() {
     emitCronHeartbeat();
     checkPendingComplaints();
   });
+  const monthlyInvoiceTask = cron.schedule('5 0 1 * *', () => {
+    generateMonthlyInvoices().catch((err) => {
+      console.error('[MonthlyInvoiceCron] Failed to generate previous month invoices:', err.message);
+    });
+  });
   emitCronHeartbeat();
   setInterval(emitCronHeartbeat, 30000);
-  console.log('Status check cron scheduled (txns every 60s, pending complaints every 5m)');
-  return { txnTask, complaintTask };
+  console.log(
+    'Status check cron scheduled (txns every 60s, pending complaints every 5m, monthly invoices 1st 00:05)'
+  );
+  return { txnTask, complaintTask, monthlyInvoiceTask };
 }
 
 if (require.main === module) {

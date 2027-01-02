@@ -100,11 +100,8 @@ export default function RetailerInvoicesReceiptsSection({ onBanner }) {
     if (!inv?.id) return;
     setDownloadingId(inv.id);
     try {
-      await downloadInvoicePdf(
-        inv.id,
-        `${inv.invoice_number || `invoice-${inv.id}`}.pdf`,
-        '/user/invoices'
-      );
+      const invNo = inv.invoice_no || inv.invoice_number || inv.id;
+      await downloadInvoicePdf(inv.id, `invoice-${invNo}.pdf`, '/user/invoices');
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to download PDF invoice') });
     } finally {
@@ -649,6 +646,18 @@ export default function RetailerInvoicesReceiptsSection({ onBanner }) {
                             </td>
                           </tr>
                         )}
+                        <tr>
+                          <td className="px-3 py-2 border-r border-slate-300" />
+                          <td className="px-3 py-2 border-r border-slate-300 text-right font-semibold text-slate-700">
+                            Round Off
+                          </td>
+                          <td className="px-3 py-2 border-r border-slate-300 text-center text-slate-400">
+                            -
+                          </td>
+                          <td className="px-3 py-2 text-right font-medium text-slate-900">
+                            {formatINR(tb.round_off ?? previewInvoice.round_off ?? 0)}
+                          </td>
+                        </tr>
                         <tr className="bg-slate-100 font-extrabold text-sm">
                           <td className="px-3 py-2.5 border-r border-slate-300" colSpan={2}>
                             Total (Incl. 18% GST)

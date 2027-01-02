@@ -10,7 +10,8 @@ export default function InvoicesTable({ invoices, showUser = false, loading = fa
     setError('');
     setDownloadingId(inv.id);
     try {
-      await downloadInvoicePdf(inv.id, `${inv.invoice_number}.pdf`);
+      const invNo = inv.invoice_no || inv.invoice_number || inv.id;
+      await downloadInvoicePdf(inv.id, `invoice-${invNo}.pdf`);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to download PDF invoice'));
     } finally {

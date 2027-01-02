@@ -4,11 +4,13 @@ const { verifyToken, requireAdmin, requireKycApproved } = require('../middleware
 const {
   MONTH_PATTERN,
   ensureInvoiceSchema,
+  getPreviousMonthStr,
   formatInvoiceRow,
   listUserInvoices,
   resolveInvoiceForViewer,
   buildInvoicePreviewPayload,
   generateMonthlyInvoice,
+  generateMonthlyInvoices,
   streamInvoicePdf,
 } = require('../services/invoiceService');
 
@@ -57,36 +59,36 @@ router.get('/invoices', verifyToken, requireKycApproved, async (req, res) => {
     }
 
     let sql = `
-      SELECT gi.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
+      SELECT i.*, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
              u.company_name AS user_company, u.firm_name AS user_firm_name,
              u.gst_mode AS user_gst_mode, u.state_id AS user_state,
              u.gst_number AS user_gst_number
-      FROM gst_invoices gi
-      JOIN users u ON u.id = gi.user_id
+      FROM invoices i
+      JOIN users u ON u.id = i.user_id
     `;
     const conditions = [];
     const params = [];
 
     if (requestedUserId !== null) {
-      conditions.push('gi.user_id = ?');
+      conditions.push('i.user_id = ?');
       params.push(requestedUserId);
     }
 
     if (req.query.month && String(req.query.month).trim() !== '') {
-      conditions.push('gi.month = ?');
+      conditions.push('i.month = ?');
       params.push(String(req.query.month).trim());
     }
     if (req.query.date_from) {
-      conditions.push('DATE(gi.created_at) >= ?');
+      conditions.push('DATE(i.created_at) >= ?');
       params.push(String(req.query.date_from).trim());
     }
     if (req.query.date_to) {
-      conditions.push('DATE(gi.created_at) <= ?');
+      conditions.push('DATE(i.created_at) <= ?');
       params.push(String(req.query.date_to).trim());
     }
     if (req.query.search && String(req.query.search).trim() !== '') {
       const like = `%${String(req.query.search).trim()}%`;
-      conditions.push('(gi.invoice_number LIKE ? OR u.name LIKE ? OR u.email LIKE ?)');
+      conditions.push('(i.invoice_no LIKE ? OR u.name LIKE ? OR u.email LIKE ?)');
       params.push(like, like, like);
     }
 
@@ -94,7 +96,7 @@ router.get('/invoices', verifyToken, requireKycApproved, async (req, res) => {
       sql += ' WHERE ' + conditions.join(' AND ');
     }
 
-    sql += ' ORDER BY gi.created_at DESC, gi.id DESC';
+    sql += ' ORDER BY i.month DESC, i.created_at DESC, i.id DESC';
 
     const [rows] = await pool.execute(sql, params);
     return res.status(200).json({
@@ -142,20 +144,44 @@ router.post('/admin/invoices/generate', verifyToken, requireAdmin, async (req, r
   }
 });
 
+router.post('/admin/invoices/generate-monthly', verifyToken, requireAdmin, async (req, res) => {
+  const rawMonth = typeof req.body?.month === 'string' ? req.body.month.trim() : '';
+  const targetMonth = rawMonth || getPreviousMonthStr();
+
+  if (!MONTH_PATTERN.test(targetMonth)) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'month must be in YYYY-MM format',
+    });
+  }
+
+  try {
+    const result = await generateMonthlyInvoices(targetMonth);
+    return res.status(200).json({
+      status: 'OK',
+      message: `Generated/updated ${result.generated_count} invoice(s) for ${result.month}.`,
+      ...result,
+    });
+  } catch (err) {
+    console.error('Generate monthly invoices batch error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
 async function handleInvoicePreview(req, res) {
   try {
-    const targetUserId =
-      req.query.user_id !== undefined && String(req.query.user_id).trim() !== ''
-        ? Number(req.query.user_id)
-        : null;
-
-    const resolved = await resolveInvoiceForViewer(req.params.id, {
-      ...req.user,
-      targetUserId,
-    });
+    const resolved = await resolveInvoiceForViewer(req.params.id, req.user);
     if (resolved.errorStatus) {
       return res.status(resolved.errorStatus).json({
-        status: resolved.errorStatus === 404 ? 'NOT_FOUND' : resolved.errorStatus === 403 ? 'FORBIDDEN' : 'ERROR',
+        status:
+          resolved.errorStatus === 404
+            ? 'NOT_FOUND'
+            : resolved.errorStatus === 403
+            ? 'FORBIDDEN'
+            : 'ERROR',
         message: resolved.errorMessage,
       });
     }
@@ -178,18 +204,15 @@ router.get('/partner/invoices/:id/preview', verifyToken, requireKycApproved, han
 
 async function handleInvoiceDownload(req, res) {
   try {
-    const targetUserId =
-      req.query.user_id !== undefined && String(req.query.user_id).trim() !== ''
-        ? Number(req.query.user_id)
-        : null;
-
-    const resolved = await resolveInvoiceForViewer(req.params.id, {
-      ...req.user,
-      targetUserId,
-    });
+    const resolved = await resolveInvoiceForViewer(req.params.id, req.user);
     if (resolved.errorStatus) {
       return res.status(resolved.errorStatus).json({
-        status: resolved.errorStatus === 404 ? 'NOT_FOUND' : resolved.errorStatus === 403 ? 'FORBIDDEN' : 'ERROR',
+        status:
+          resolved.errorStatus === 404
+            ? 'NOT_FOUND'
+            : resolved.errorStatus === 403
+            ? 'FORBIDDEN'
+            : 'ERROR',
         message: resolved.errorMessage,
       });
     }

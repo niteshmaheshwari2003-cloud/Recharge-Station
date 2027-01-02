@@ -49,6 +49,8 @@ const planRoutes = require('./routes/planRoutes');
 const demoVendorRoutes = require('./routes/demoVendorRoutes');
 const roleRoutes = require('./routes/roleRoutes');
 const { ensureDemoLiveVendor } = require('./services/vendorService');
+const { ensureInvoiceSchema, generateMonthlyInvoices } = require('./services/invoiceService');
+const cron = require('node-cron');
 const { router: developerApiRoutes } = require('./routes/developerApiRoutes');
 
 const app = express();
@@ -462,4 +464,14 @@ attachSocketServer(httpServer);
 httpServer.listen(PORT, () => {
   console.log(`Recharge Station API + Socket.io listening on port ${PORT}`);
   ensureDemoLiveVendor().catch(() => {});
+  ensureInvoiceSchema().catch((err) => {
+    console.error('Invoice schema initialization warning:', err.message);
+  });
+  if (process.env.ENABLE_MONTHLY_INVOICE_CRON !== 'false') {
+    cron.schedule('5 0 1 * *', () => {
+      generateMonthlyInvoices().catch((err) => {
+        console.error('[MonthlyInvoiceCron] Error:', err.message);
+      });
+    });
+  }
 });

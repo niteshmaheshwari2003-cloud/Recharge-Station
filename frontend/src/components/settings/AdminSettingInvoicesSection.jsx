@@ -4,6 +4,12 @@ import { useAutoRefresh } from '../../context/AutoRefreshContext';
 import AutoRefreshControl from '../AutoRefreshControl';
 import { formatDateTime, formatINR, getApiErrorMessage } from '../../utils/formatters';
 
+function getDefaultPreviousMonth() {
+  const now = new Date();
+  const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  return prev.toISOString().slice(0, 7);
+}
+
 export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
   const { refreshEvent } = useAutoRefresh();
   const [filters, setFilters] = useState({
@@ -19,6 +25,8 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
   const [downloadingId, setDownloadingId] = useState(null);
   const [previewLoadingId, setPreviewLoadingId] = useState(null);
   const [previewData, setPreviewData] = useState(null);
+  const [batchMonth, setBatchMonth] = useState(getDefaultPreviousMonth);
+  const [generatingBatch, setGeneratingBatch] = useState(false);
 
   const fetchInvoices = useCallback(
     async (silent = false) => {
@@ -66,7 +74,8 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
   async function handleDownload(inv) {
     setDownloadingId(inv.id);
     try {
-      await downloadInvoicePdf(inv.id, `${inv.invoice_number}.pdf`);
+      const invNo = inv.invoice_no || inv.invoice_number || inv.id;
+      await downloadInvoicePdf(inv.id, `invoice-${invNo}.pdf`);
     } catch (err) {
       onBanner?.({ type: 'error', text: getApiErrorMessage(err, 'Failed to download PDF invoice') });
     } finally {
@@ -74,17 +83,60 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
     }
   }
 
+  async function handleGenerateMonthlyBatch(e) {
+    e.preventDefault();
+    if (!batchMonth) return;
+    setGeneratingBatch(true);
+    try {
+      const { data } = await client.post('/admin/invoices/generate-monthly', {
+        month: batchMonth,
+      });
+      onBanner?.({
+        type: 'success',
+        text:
+          data?.message ||
+          `Generated ${data?.generated_count || 0} invoice(s) for ${batchMonth}.`,
+      });
+      await fetchInvoices(false);
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, 'Failed to generate monthly invoices'),
+      });
+    } finally {
+      setGeneratingBatch(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="rounded-xl bg-white p-5 border border-slate-200 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">View GST Invoices</h2>
+            <h2 className="text-sm font-bold text-slate-900">View GST / Without GST Invoices</h2>
             <p className="text-xs text-slate-500">
-              Filter by partner, billing month, or issue date, then preview/print or download PDF.
+              Filter by partner, billing month, or issue date, or generate monthly invoices from approved wallet loads.
             </p>
           </div>
-          <AutoRefreshControl refreshing={loading} />
+          <div className="flex flex-wrap items-center gap-2">
+            <form onSubmit={handleGenerateMonthlyBatch} className="flex items-center gap-2">
+              <input
+                type="month"
+                value={batchMonth}
+                onChange={(e) => setBatchMonth(e.target.value)}
+                required
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={generatingBatch || !batchMonth}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {generatingBatch ? 'Generating...' : 'Generate Invoices'}
+              </button>
+            </form>
+            <AutoRefreshControl refreshing={loading} />
+          </div>
         </div>
 
         <form
@@ -313,26 +365,57 @@ export default function AdminSettingInvoicesSection({ users = [], onBanner }) {
               <tbody className="divide-y divide-slate-200">
                 <tr>
                   <td className="px-4 py-2.5 text-slate-700">
-                    Taxable Recharge Service / Commission Subtotal ({previewData.month})
+                    {previewData.invoice_type === 'WITHOUT_GST'
+                      ? `Total Wallet Credit / Bill of Supply (${previewData.month})`
+                      : `Taxable Recharge / Wallet Credit Value (${previewData.month})`}
                   </td>
                   <td className="px-4 py-2.5 text-right font-medium text-slate-900">
-                    {formatINR(previewData.tax_breakdown?.subtotal)}
+                    {formatINR(
+                      previewData.invoice_type === 'WITHOUT_GST'
+                        ? previewData.total_amount
+                        : previewData.tax_breakdown?.taxable_value ?? previewData.tax_breakdown?.subtotal
+                    )}
                   </td>
                 </tr>
-                <tr>
-                  <td className="px-4 py-2.5 text-slate-700">CGST (9%)</td>
-                  <td className="px-4 py-2.5 text-right text-slate-800">
-                    {formatINR(previewData.tax_breakdown?.cgst_9)}
-                  </td>
-                </tr>
-                <tr>
-                  <td className="px-4 py-2.5 text-slate-700">SGST (9%)</td>
-                  <td className="px-4 py-2.5 text-right text-slate-800">
-                    {formatINR(previewData.tax_breakdown?.sgst_9)}
-                  </td>
-                </tr>
+                {previewData.invoice_type !== 'WITHOUT_GST' && (
+                  previewData.tax_breakdown?.is_intra_state !== false ? (
+                    <>
+                      <tr>
+                        <td className="px-4 py-2.5 text-slate-700">CGST (9%)</td>
+                        <td className="px-4 py-2.5 text-right text-slate-800">
+                          {formatINR(previewData.tax_breakdown?.cgst_9)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 text-slate-700">SGST (9%)</td>
+                        <td className="px-4 py-2.5 text-right text-slate-800">
+                          {formatINR(previewData.tax_breakdown?.sgst_9)}
+                        </td>
+                      </tr>
+                    </>
+                  ) : (
+                    <tr>
+                      <td className="px-4 py-2.5 text-slate-700">IGST (18%)</td>
+                      <td className="px-4 py-2.5 text-right text-slate-800">
+                        {formatINR(previewData.tax_breakdown?.igst_amount)}
+                      </td>
+                    </tr>
+                  )
+                )}
+                {previewData.invoice_type !== 'WITHOUT_GST' && (
+                  <tr>
+                    <td className="px-4 py-2.5 text-slate-700">Round Off</td>
+                    <td className="px-4 py-2.5 text-right text-slate-800">
+                      {formatINR(previewData.tax_breakdown?.round_off || 0)}
+                    </td>
+                  </tr>
+                )}
                 <tr className="bg-indigo-50/60 font-bold text-sm">
-                  <td className="px-4 py-3 text-slate-900">Grand Total (Incl. 18% GST)</td>
+                  <td className="px-4 py-3 text-slate-900">
+                    {previewData.invoice_type === 'WITHOUT_GST'
+                      ? 'Total Amount Received (Without GST)'
+                      : 'Grand Total (Incl. 18% GST)'}
+                  </td>
                   <td className="px-4 py-3 text-right text-indigo-700">
                     {formatINR(previewData.tax_breakdown?.total_amount)}
                   </td>
