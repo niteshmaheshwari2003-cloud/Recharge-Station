@@ -5,6 +5,11 @@ const { emitStockUpdated, emitMarginUpdated, emitAdminNavCounts } = require('../
 const { calculateUserMargin, PLATFORM_SPREAD_PERCENT } = require('../services/stockService');
 const {
   ensureVendorMarginProtectionSchema,
+  formatVendorMarginRuleRow,
+  listVendorMarginRules,
+  createVendorMarginRule,
+  updateVendorMarginRule,
+  deleteVendorMarginRule,
   getBlockBelowSpreadSetting,
   setBlockBelowSpreadSetting,
   getAutoSwitchHighestMarginSetting,
@@ -311,46 +316,22 @@ router.put('/users/:id/status', async (req, res) => {
 });
 
 function formatVendorMargin(row) {
-  const isCoolingDown = Boolean(row.cooldown_until && new Date(row.cooldown_until) > new Date());
-  const vm = Number(Number.parseFloat(row.vendor_margin_percent || 0).toFixed(4));
-  const um = calculateUserMargin(vm);
-  return {
-    id: row.id,
-    vendor_id: row.vendor_id,
-    vendor_name: row.vendor_name,
-    vendor_priority: Number(row.vendor_priority),
-    vendor_is_active: Boolean(row.vendor_is_active),
-    operator_code: row.operator_code,
-    circle: row.circle || 'ALL',
-    vendor_margin_percent: vm,
-    user_margin: um,
-    is_below_spread: vm < PLATFORM_SPREAD_PERCENT,
-    balance_inr: Number(row.balance_inr || 0),
-    v_bal_inr: Number(row.v_bal_inr || 0),
-    consecutive_failures: Number(row.consecutive_failures),
-    cooldown_until: row.cooldown_until,
-    is_cooling_down: isCoolingDown,
-    is_enabled: Boolean(row.is_enabled),
-    updated_at: row.updated_at,
-  };
+  return formatVendorMarginRuleRow(row);
 }
 
 router.get('/vendor-margins', async (req, res) => {
   try {
     await ensureVendorMarginProtectionSchema();
-    const [rows] = await pool.execute(
-      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
-              v.balance_inr, v.v_bal_inr
-       FROM vendor_operator_margins vom
-       JOIN vendors v ON v.id = vom.vendor_id
-       WHERE COALESCE(v.is_deleted, 0) = 0
-       ORDER BY vom.operator_code ASC, vom.vendor_margin_percent DESC, v.priority ASC, v.id ASC`
-    );
-    const [blockBelowSpread, autoSwitchHighest, unacknowledgedDropCount] = await Promise.all([
-      getBlockBelowSpreadSetting(),
-      getAutoSwitchHighestMarginSetting(),
-      getUnacknowledgedMarginDropCount(),
-    ]);
+    const [vendorMargins, blockBelowSpread, autoSwitchHighest, unacknowledgedDropCount] =
+      await Promise.all([
+        listVendorMarginRules({
+          operatorId: req.query.operator || req.query.operator_id || null,
+          vendorId: req.query.vendor_id || null,
+        }),
+        getBlockBelowSpreadSetting(),
+        getAutoSwitchHighestMarginSetting(),
+        getUnacknowledgedMarginDropCount(),
+      ]);
 
     return res.status(200).json({
       status: 'OK',
@@ -358,7 +339,7 @@ router.get('/vendor-margins', async (req, res) => {
       admin_block_below_spread: blockBelowSpread,
       auto_switch_highest_margin: autoSwitchHighest,
       unacknowledged_drop_count: unacknowledgedDropCount,
-      vendor_margins: rows.map(formatVendorMargin),
+      vendor_margins: vendorMargins,
     });
   } catch (err) {
     console.error('List vendor margins error:', err);
@@ -369,32 +350,97 @@ router.get('/vendor-margins', async (req, res) => {
   }
 });
 
-router.put('/vendor-margins', async (req, res) => {
+router.post('/vendor-margins', async (req, res) => {
   const vendorId = Number(req.body?.vendor_id);
-  const operatorCode =
-    typeof req.body?.operator_code === 'string' ? req.body.operator_code.trim().toUpperCase() : '';
-  const circle =
-    typeof req.body?.circle === 'string' && req.body.circle.trim() !== ''
-      ? req.body.circle.trim()
-      : 'ALL';
+  const operatorId = String(req.body?.operator_id ?? req.body?.operator_code ?? '')
+    .trim()
+    .toUpperCase();
 
-  if (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorCode) {
+  if (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorId) {
     return res.status(400).json({
       status: 'ERROR',
-      message: 'Valid vendor_id and operator_code are required',
+      message: 'Valid vendor_id and operator_id are required',
+    });
+  }
+
+  try {
+    const rawMargin = req.body?.vendor_margin ?? req.body?.vendor_margin_percent ?? 0;
+    const rawActive =
+      req.body?.is_active !== undefined
+        ? req.body.is_active
+        : req.body?.is_enabled !== undefined
+        ? req.body.is_enabled
+        : true;
+    const created = await createVendorMarginRule({
+      vendorId,
+      operatorId,
+      circleId: req.body?.circle_id ?? req.body?.circle ?? null,
+      minAmount: req.body?.min_amount ?? 1,
+      maxAmount: req.body?.max_amount ?? 100000,
+      vendorMargin: rawMargin,
+      stockLimit: req.body?.stock_limit ?? null,
+      isActive: parseBooleanFlag(rawActive, false),
+      source: req.body?.source || 'ADMIN_MANUAL',
+    });
+    if (!created) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'Vendor not found',
+      });
+    }
+    return res.status(201).json({
+      status: 'OK',
+      vendor_margin: created,
+    });
+  } catch (err) {
+    if (
+      err.message &&
+      (err.message.includes('required') ||
+        err.message.includes('between') ||
+        err.message.includes('amount') ||
+        err.message.includes('stock_limit'))
+    ) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
+    console.error('Create vendor margin rule error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.put('/vendor-margins', async (req, res) => {
+  const ruleId = Number(req.body?.id ?? req.body?.rule_id);
+  const vendorId = Number(req.body?.vendor_id);
+  const operatorCode = String(req.body?.operator_code ?? req.body?.operator_id ?? '')
+    .trim()
+    .toUpperCase();
+  const circle =
+    req.body?.circle_id !== undefined ? req.body.circle_id : req.body?.circle ?? 'ALL';
+
+  if (
+    (!Number.isInteger(ruleId) || ruleId <= 0) &&
+    (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorCode)
+  ) {
+    return res.status(400).json({
+      status: 'ERROR',
+      message: 'Valid rule id or (vendor_id and operator_code) are required',
     });
   }
 
   try {
     await ensureVendorMarginProtectionSchema();
-    const [vendorRows] = await pool.execute('SELECT id FROM vendors WHERE id = ? LIMIT 1', [
-      vendorId,
-    ]);
-    if (vendorRows.length === 0) {
-      return res.status(404).json({
-        status: 'NOT_FOUND',
-        message: 'Vendor not found',
-      });
+    if (Number.isInteger(vendorId) && vendorId > 0) {
+      const [vendorRows] = await pool.execute('SELECT id FROM vendors WHERE id = ? LIMIT 1', [
+        vendorId,
+      ]);
+      if (vendorRows.length === 0) {
+        return res.status(404).json({
+          status: 'NOT_FOUND',
+          message: 'Vendor not found',
+        });
+      }
     }
 
     const rawMargin = req.body?.vendor_margin_percent ?? req.body?.vendor_margin;
@@ -409,27 +455,37 @@ router.put('/vendor-margins', async (req, res) => {
     ) {
       return res.status(400).json({
         status: 'ERROR',
-        message: 'vendor_margin_percent must be between 0 and 100',
+        message: 'vendor_margin must be between 0 and 100',
       });
     }
 
-    const nextEnabled =
-      req.body?.is_enabled !== undefined
-        ? parseBooleanFlag(req.body.is_enabled, true)
-        : undefined;
+    const rawActive =
+      req.body?.is_active !== undefined ? req.body.is_active : req.body?.is_enabled;
+    const nextEnabled = rawActive !== undefined ? parseBooleanFlag(rawActive, true) : undefined;
     const source =
       typeof req.body?.source === 'string' && req.body.source.trim() !== ''
         ? req.body.source.trim().slice(0, 50)
         : 'ADMIN_MANUAL';
 
     const result = await updateVendorLiveMargin({
-      vendorId,
-      operatorCode,
+      ruleId: Number.isInteger(ruleId) && ruleId > 0 ? ruleId : null,
+      vendorId: Number.isInteger(vendorId) && vendorId > 0 ? vendorId : undefined,
+      operatorCode: operatorCode || undefined,
       circle,
+      minAmount: req.body?.min_amount,
+      maxAmount: req.body?.max_amount,
       vendorMargin: nextMargin,
+      stockLimit: req.body?.stock_limit,
       isEnabled: nextEnabled,
       source,
     });
+
+    if (!result || !result.vendor_margin) {
+      return res.status(404).json({
+        status: 'NOT_FOUND',
+        message: 'Vendor margin rule not found',
+      });
+    }
 
     return res.status(200).json({
       status: 'OK',
@@ -438,7 +494,89 @@ router.put('/vendor-margins', async (req, res) => {
       is_drop: result.is_drop,
     });
   } catch (err) {
+    if (
+      err.message &&
+      (err.message.includes('amount') ||
+        err.message.includes('between') ||
+        err.message.includes('stock_limit'))
+    ) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
     console.error('Update vendor margin error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.put('/vendor-margins/:id', async (req, res) => {
+  const ruleId = Number(req.params.id);
+  if (!Number.isInteger(ruleId) || ruleId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid margin rule ID is required' });
+  }
+
+  try {
+    const rawMargin = req.body?.vendor_margin ?? req.body?.vendor_margin_percent;
+    const rawActive =
+      req.body?.is_active !== undefined ? req.body.is_active : req.body?.is_enabled;
+    const result = await updateVendorMarginRule(ruleId, {
+      vendorId: req.body?.vendor_id,
+      operatorId: req.body?.operator_id ?? req.body?.operator_code,
+      circleId: req.body?.circle_id !== undefined ? req.body.circle_id : req.body?.circle,
+      minAmount: req.body?.min_amount,
+      maxAmount: req.body?.max_amount,
+      vendorMargin: rawMargin,
+      stockLimit: req.body?.stock_limit,
+      isActive: rawActive !== undefined ? parseBooleanFlag(rawActive, true) : undefined,
+      source: req.body?.source || 'ADMIN_MANUAL',
+    });
+
+    if (!result || !result.vendor_margin) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Vendor margin rule not found' });
+    }
+
+    return res.status(200).json({
+      status: 'OK',
+      vendor_margin: result.vendor_margin,
+      log: result.log,
+      is_drop: result.is_drop,
+    });
+  } catch (err) {
+    if (
+      err.message &&
+      (err.message.includes('amount') ||
+        err.message.includes('between') ||
+        err.message.includes('stock_limit'))
+    ) {
+      return res.status(400).json({ status: 'ERROR', message: err.message });
+    }
+    console.error('Update vendor margin rule by ID error:', err);
+    return res.status(500).json({
+      status: 'ERROR',
+      message: 'Internal server error',
+    });
+  }
+});
+
+router.delete('/vendor-margins/:id', async (req, res) => {
+  const ruleId = Number(req.params.id);
+  if (!Number.isInteger(ruleId) || ruleId <= 0) {
+    return res.status(400).json({ status: 'ERROR', message: 'Valid margin rule ID is required' });
+  }
+
+  try {
+    const deleted = await deleteVendorMarginRule(ruleId);
+    if (!deleted) {
+      return res.status(404).json({ status: 'NOT_FOUND', message: 'Vendor margin rule not found' });
+    }
+    return res.status(200).json({
+      status: 'OK',
+      message: 'Vendor margin rule deleted.',
+      deleted,
+    });
+  } catch (err) {
+    console.error('Delete vendor margin rule error:', err);
     return res.status(500).json({
       status: 'ERROR',
       message: 'Internal server error',
@@ -613,23 +751,36 @@ router.put('/routing-auto-switch', async (req, res) => {
 });
 
 router.post('/vendor-margins/reset-cooldown', async (req, res) => {
+  const ruleId = Number(req.body?.rule_id ?? req.body?.id);
   const vendorId = Number(req.body?.vendor_id);
-  const operatorCode =
-    typeof req.body?.operator_code === 'string' ? req.body.operator_code.trim().toUpperCase() : '';
+  const operatorCode = String(req.body?.operator_code ?? req.body?.operator_id ?? '')
+    .trim()
+    .toUpperCase();
 
-  if (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorCode) {
+  if (
+    (!Number.isInteger(ruleId) || ruleId <= 0) &&
+    (!Number.isInteger(vendorId) || vendorId <= 0 || !operatorCode)
+  ) {
     return res.status(400).json({
       status: 'ERROR',
-      message: 'Valid vendor_id and operator_code are required',
+      message: 'Valid rule_id or (vendor_id and operator_code) are required',
     });
   }
 
   try {
+    await ensureVendorMarginProtectionSchema();
+    const whereSql =
+      Number.isInteger(ruleId) && ruleId > 0
+        ? 'id = ?'
+        : "vendor_id = ? AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?";
+    const whereParams =
+      Number.isInteger(ruleId) && ruleId > 0 ? [ruleId] : [vendorId, operatorCode];
+
     const [result] = await pool.execute(
       `UPDATE vendor_operator_margins
        SET consecutive_failures = 0, cooldown_until = NULL
-       WHERE vendor_id = ? AND operator_code = ?`,
-      [vendorId, operatorCode]
+       WHERE ${whereSql}`,
+      whereParams
     );
     if (result.affectedRows === 0) {
       return res.status(404).json({
@@ -638,16 +789,22 @@ router.post('/vendor-margins/reset-cooldown', async (req, res) => {
       });
     }
 
+    const selectWhere =
+      Number.isInteger(ruleId) && ruleId > 0
+        ? 'vom.id = ?'
+        : "vom.vendor_id = ? AND UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?";
     const [rows] = await pool.execute(
-      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active
+      `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+              v.balance_inr, v.v_bal_inr
        FROM vendor_operator_margins vom
        JOIN vendors v ON v.id = vom.vendor_id
-       WHERE vom.vendor_id = ? AND vom.operator_code = ?
+       WHERE ${selectWhere}
        LIMIT 1`,
-      [vendorId, operatorCode]
+      whereParams
     );
 
-    await invalidateLiveOpStatsCache(operatorCode);
+    const targetOp = operatorCode || rows[0]?.operator_id || rows[0]?.operator_code;
+    await invalidateLiveOpStatsCache(targetOp);
 
     return res.status(200).json({
       status: 'OK',

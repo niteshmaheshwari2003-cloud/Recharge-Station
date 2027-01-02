@@ -317,10 +317,10 @@ async function ensureDemoLiveVendor() {
       if (existingMargins.length === 0) {
         for (const [opCode, pct] of Object.entries(DEMO_VENDOR_DEFAULT_MARGINS)) {
           await pool.execute(
-            `INSERT IGNORE INTO vendor_operator_margins
-             (vendor_id, operator_code, vendor_margin_percent, is_enabled)
-             VALUES (?, ?, ?, 1)`,
-            [vendorId, opCode, pct]
+            `INSERT INTO vendor_operator_margins
+             (vendor_id, operator_id, operator_code, circle_id, min_amount, max_amount, vendor_margin, vendor_margin_percent, is_active, is_enabled)
+             VALUES (?, ?, ?, NULL, 1.00, 100000.00, ?, ?, 1, 1)`,
+            [vendorId, opCode, opCode, pct, pct]
           );
         }
       }

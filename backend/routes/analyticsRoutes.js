@@ -473,14 +473,18 @@ router.get('/analytics/margin-diff', async (req, res) => {
   try {
     const [rows] = await pool.execute(
       `SELECT vom.id, vom.vendor_id, v.name AS vendor_name, v.priority AS vendor_priority,
-              v.is_active AS vendor_is_active, vom.operator_code,
-              vom.vendor_margin_percent, vom.is_enabled,
+              v.is_active AS vendor_is_active,
+              COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code) AS operator_code,
+              vom.circle_id, vom.min_amount, vom.max_amount,
+              COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0) AS vendor_margin_percent,
+              COALESCE(vom.is_active, vom.is_enabled, 1) AS is_enabled,
               COALESCE(om.commission_percent, 0) AS user_margin_percent
        FROM vendor_operator_margins vom
        JOIN vendors v ON v.id = vom.vendor_id
-       LEFT JOIN operator_margins om ON om.operator_code = vom.operator_code
-       ORDER BY (vom.vendor_margin_percent - COALESCE(om.commission_percent, 0)) ASC,
-                vom.operator_code ASC, v.priority ASC`
+       LEFT JOIN operator_margins om ON om.operator_code = COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code)
+       WHERE COALESCE(v.is_deleted, 0) = 0
+       ORDER BY (COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0) - COALESCE(om.commission_percent, 0)) ASC,
+                COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code) ASC, v.priority ASC`
     );
 
     const diffs = rows.map((r) => {

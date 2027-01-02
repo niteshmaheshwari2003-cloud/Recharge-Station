@@ -45,30 +45,70 @@ async function ensureRoutingRulesTable() {
  */
 async function seedVendorOperatorMargins(vendorId) {
   for (const op of DEFAULT_OPERATORS) {
-    await pool.execute(
-      `INSERT IGNORE INTO vendor_operator_margins (vendor_id, operator_code, vendor_margin_percent, is_enabled)
-       VALUES (?, ?, 0.00, 1)`,
+    const [existing] = await pool.execute(
+      `SELECT id
+       FROM vendor_operator_margins
+       WHERE vendor_id = ? AND COALESCE(NULLIF(operator_id, ''), operator_code) = ?
+       LIMIT 1`,
       [vendorId, op]
     );
+    if (existing.length === 0) {
+      await pool.execute(
+        `INSERT INTO vendor_operator_margins
+           (vendor_id, operator_id, operator_code, circle_id, min_amount, max_amount, vendor_margin, vendor_margin_percent, stock_limit, is_active, is_enabled)
+         VALUES (?, ?, ?, NULL, 1.00, 100000.00, 0.0000, 0.0000, NULL, 1, 1)`,
+        [vendorId, op, op]
+      );
+    }
   }
 }
 
-async function fetchEligibleVendorById(vendorId, operatorCode, { ignoreCooldown = false } = {}) {
+async function fetchEligibleVendorById(
+  vendorId,
+  operatorCode,
+  { ignoreCooldown = false, circle = 'ALL', amount = 0 } = {}
+) {
+  const op = String(operatorCode || '').trim().toUpperCase();
+  const normCircle =
+    circle && String(circle).trim() !== '' && String(circle).trim().toUpperCase() !== 'ALL'
+      ? String(circle).trim()
+      : null;
+  const numericAmt = Number(amount || 0);
+  const amountWhere =
+    Number.isFinite(numericAmt) && numericAmt > 0
+      ? 'AND (vom.id IS NULL OR (? >= vom.min_amount AND ? <= vom.max_amount))'
+      : '';
+  const circleWhere = normCircle
+    ? `AND (vom.id IS NULL OR vom.circle_id IS NULL OR UPPER(TRIM(vom.circle_id)) IN ('', '0', 'ALL', UPPER(?)))`
+    : '';
+
   const [rows] = await pool.execute(
     `SELECT v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority,
-            COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent,
-            COALESCE(vom.is_enabled, 1) AS vom_enabled,
+            COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0) AS vendor_margin_percent,
+            COALESCE(vom.is_active, vom.is_enabled, 1) AS vom_enabled,
             vom.cooldown_until
      FROM vendors v
      LEFT JOIN vendor_operator_margins vom
-       ON vom.vendor_id = v.id AND vom.operator_code = ?
+       ON vom.vendor_id = v.id
+      AND UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?
      WHERE v.id = ?
        AND v.is_active = 1
        AND COALESCE(v.is_deleted, 0) = 0
-       AND COALESCE(vom.is_enabled, 1) = 1
+       AND COALESCE(vom.is_active, vom.is_enabled, 1) = 1
+       ${circleWhere}
+       ${amountWhere}
        ${ignoreCooldown ? '' : 'AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())'}
+     ORDER BY COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0) DESC,
+              CASE WHEN vom.circle_id IS NOT NULL THEN 0 ELSE 1 END,
+              vom.id ASC
      LIMIT 1`,
-    [operatorCode, vendorId]
+    normCircle
+      ? Number.isFinite(numericAmt) && numericAmt > 0
+        ? [op, vendorId, normCircle, numericAmt, numericAmt]
+        : [op, vendorId, normCircle]
+      : Number.isFinite(numericAmt) && numericAmt > 0
+      ? [op, vendorId, numericAmt, numericAmt]
+      : [op, vendorId]
   );
   return rows.length > 0 ? rows[0] : null;
 }
@@ -82,15 +122,17 @@ async function fetchNextPriorityVendor(operatorCode, excludeVendorIds = []) {
 
   const [rows] = await pool.execute(
     `SELECT v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority,
-            COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
+            COALESCE(MAX(COALESCE(vom.vendor_margin, vom.vendor_margin_percent)), 0) AS vendor_margin_percent
      FROM vendors v
      LEFT JOIN vendor_operator_margins vom
-       ON vom.vendor_id = v.id AND vom.operator_code = ?
+       ON vom.vendor_id = v.id
+      AND UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?
+      AND COALESCE(vom.is_active, vom.is_enabled, 1) = 1
+      AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
      WHERE v.is_active = 1
        AND COALESCE(v.is_deleted, 0) = 0
-       AND COALESCE(vom.is_enabled, 1) = 1
-       AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
        ${excludeSql}
+     GROUP BY v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority
      ORDER BY v.priority ASC, v.id ASC
      LIMIT 1`,
     [operatorCode, ...exclusions]
@@ -137,15 +179,17 @@ async function selectVendorForRecharge(operatorCode) {
   if (opSwitch.routing_mode === 'BEST_MARGIN') {
     const [rows] = await pool.execute(
       `SELECT v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority,
-              COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
+              COALESCE(MAX(COALESCE(vom.vendor_margin, vom.vendor_margin_percent)), 0) AS vendor_margin_percent
        FROM vendors v
        LEFT JOIN vendor_operator_margins vom
-         ON vom.vendor_id = v.id AND vom.operator_code = ?
+         ON vom.vendor_id = v.id
+        AND UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?
+        AND COALESCE(vom.is_active, vom.is_enabled, 1) = 1
+        AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
        WHERE v.is_active = 1
          AND COALESCE(v.is_deleted, 0) = 0
-         AND COALESCE(vom.is_enabled, 1) = 1
-         AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
-       ORDER BY COALESCE(vom.vendor_margin_percent, 0) DESC, v.priority ASC, v.id ASC
+       GROUP BY v.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority
+       ORDER BY COALESCE(MAX(COALESCE(vom.vendor_margin, vom.vendor_margin_percent)), 0) DESC, v.priority ASC, v.id ASC
        LIMIT 1`,
       [op]
     );
@@ -209,17 +253,28 @@ async function recordVendorResult(vendorId, operatorCode, isSuccess) {
     return null;
   }
 
-  await pool.execute(
-    `INSERT IGNORE INTO vendor_operator_margins (vendor_id, operator_code, vendor_margin_percent, is_enabled)
-     VALUES (?, ?, 0.00, 1)`,
+  const [existingVom] = await pool.execute(
+    `SELECT id
+     FROM vendor_operator_margins
+     WHERE vendor_id = ?
+       AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?
+     LIMIT 1`,
     [vendorId, op]
   );
+  if (existingVom.length === 0) {
+    await pool.execute(
+      `INSERT INTO vendor_operator_margins
+         (vendor_id, operator_id, operator_code, circle_id, min_amount, max_amount, vendor_margin, vendor_margin_percent, is_active, is_enabled)
+       VALUES (?, ?, ?, NULL, 1.00, 100000.00, 0.0000, 0.0000, 1, 1)`,
+      [vendorId, op, op]
+    );
+  }
 
   if (isSuccess) {
     await pool.execute(
       `UPDATE vendor_operator_margins
        SET consecutive_failures = 0, cooldown_until = NULL
-       WHERE vendor_id = ? AND operator_code = ?`,
+       WHERE vendor_id = ? AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?`,
       [vendorId, op]
     );
     return {
@@ -429,11 +484,16 @@ async function buildRoutingPlan({
   if (op && hasValidAmount) {
     const [ruleRows] = await dbExec.execute(
       `SELECT rr.*, v.name, v.api_url, v.status_check_url, v.api_key, v.priority AS vendor_priority,
-              COALESCE(vom.vendor_margin_percent, 0) AS vendor_margin_percent
+              COALESCE(MAX(COALESCE(vom.vendor_margin, vom.vendor_margin_percent)), 0) AS vendor_margin_percent
        FROM routing_rules rr
        JOIN vendors v ON v.id = rr.vendor_id
        LEFT JOIN vendor_operator_margins vom
-         ON vom.vendor_id = v.id AND vom.operator_code = ?
+         ON vom.vendor_id = v.id
+        AND UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?
+        AND COALESCE(vom.is_active, vom.is_enabled, 1) = 1
+        AND (vom.circle_id IS NULL OR UPPER(TRIM(vom.circle_id)) IN ('', '0', 'ALL', UPPER(?)))
+        AND ? >= vom.min_amount
+        AND ? <= vom.max_amount
        WHERE rr.status = 'active'
          AND UPPER(rr.operator_id) = ?
          AND (LOWER(rr.circle) = 'all' OR LOWER(rr.circle) = LOWER(?))
@@ -441,11 +501,11 @@ async function buildRoutingPlan({
          AND ? <= rr.max_amount
          AND v.is_active = 1
          AND COALESCE(v.is_deleted, 0) = 0
-         AND COALESCE(vom.is_enabled, 1) = 1
+       GROUP BY rr.id, v.name, v.api_url, v.status_check_url, v.api_key, v.priority
        ORDER BY rr.priority ASC,
                 CASE WHEN LOWER(rr.circle) = LOWER(?) AND LOWER(rr.circle) <> 'all' THEN 0 ELSE 1 END,
                 rr.id ASC`,
-      [op, op, cir, numericAmount, numericAmount, cir]
+      [op, cir, numericAmount, numericAmount, op, cir, numericAmount, numericAmount, cir]
     );
 
     const ruleCandidates = [];
@@ -529,7 +589,11 @@ async function buildRoutingPlan({
 
   async function tryPushVendorById(vid, ignoreCooldown) {
     if (!vid || seenVendorIds.has(Number(vid)) || blockedIds.has(Number(vid))) return;
-    const v = await fetchEligibleVendorById(vid, op, { ignoreCooldown });
+    const v = await fetchEligibleVendorById(vid, op, {
+      ignoreCooldown,
+      circle: cir,
+      amount: hasValidAmount ? numericAmount : 0,
+    });
     if (v) {
       seenVendorIds.add(Number(v.id));
       candidates.push({

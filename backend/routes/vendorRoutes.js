@@ -1326,7 +1326,10 @@ router.delete('/:id', async (req, res) => {
         [vendorId]
       );
       await pool
-        .execute('UPDATE vendor_operator_margins SET is_enabled = 0 WHERE vendor_id = ?', [vendorId])
+        .execute(
+          'UPDATE vendor_operator_margins SET is_active = 0, is_enabled = 0 WHERE vendor_id = ?',
+          [vendorId]
+        )
         .catch(() => {});
       await pool
         .execute('UPDATE vendor_live_margins SET is_enabled = 0 WHERE vendor_id = ?', [vendorId])

@@ -17,6 +17,41 @@ const LIVE_OP_CACHE_PREFIX = 'live_op_stats:';
 
 let marginSchemaPromise = null;
 
+function normalizeRuleCircleId(value) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const upper = trimmed.toUpperCase();
+  if (upper === '0' || upper === 'ALL' || upper === 'ALL CIRCLES' || upper === 'ALL_CIRCLES') {
+    return null;
+  }
+  return trimmed.slice(0, 80);
+}
+
+function ruleCircleMatchesQuery(ruleCircleId, requestedCircleId) {
+  const normRule = normalizeRuleCircleId(ruleCircleId);
+  if (!normRule) return true; // NULL / 0 / ALL = All Circles fallback always matches
+  const normReq = normalizeRuleCircleId(requestedCircleId);
+  if (!normReq) return true; // Dashboard / unspecified circle aggregates all matching active rules
+  const aliases = expandCircleAliases(normReq).map((a) => normalizeCircleUpper(a));
+  return aliases.includes(normalizeCircleUpper(normRule));
+}
+
+function isExactOrAliasCircleRule(ruleCircleId, requestedCircleId) {
+  const normRule = normalizeRuleCircleId(ruleCircleId);
+  const normReq = normalizeRuleCircleId(requestedCircleId);
+  if (!normRule || !normReq) return false;
+  const aliases = expandCircleAliases(normReq).map((a) => normalizeCircleUpper(a));
+  return aliases.includes(normalizeCircleUpper(normRule));
+}
+
+function getCanonicalCircleCacheKey(circleId) {
+  const norm = normalizeRuleCircleId(circleId);
+  if (!norm) return 'all';
+  const aliases = expandCircleAliases(norm).map((a) => normalizeCircleUpper(a));
+  return aliases.slice().sort()[0] || normalizeCircleUpper(norm);
+}
+
 async function safeRedisGet(key) {
   try {
     if (!connection || connection.status !== 'ready') return null;
@@ -37,7 +72,7 @@ async function safeRedisSetEx(key, ttlSeconds, value) {
 }
 
 /**
- * Invalidate Redis live operator margin/stock caches (for one operator or all).
+ * Invalidate Redis live operator margin/stock caches (including circle-keyed entries).
  * Gracefully no-ops if Redis is offline.
  */
 async function invalidateLiveOpStatsCache(operatorIds = null) {
@@ -45,12 +80,19 @@ async function invalidateLiveOpStatsCache(operatorIds = null) {
     if (!connection || connection.status !== 'ready') return;
     if (operatorIds) {
       const list = Array.isArray(operatorIds) ? operatorIds : [operatorIds];
-      const keys = list
-        .map((op) => normalizeOperator(op))
-        .filter(Boolean)
-        .map((op) => `${LIVE_OP_CACHE_PREFIX}${op}`);
-      if (keys.length > 0) {
-        await connection.del(...keys);
+      const ops = Array.from(
+        new Set(list.map((op) => normalizeOperator(op)).filter(Boolean))
+      );
+      for (const op of ops) {
+        const patternKeys = await connection
+          .keys(`${LIVE_OP_CACHE_PREFIX}${op}*`)
+          .catch(() => []);
+        const keysToDel = Array.from(
+          new Set([`${LIVE_OP_CACHE_PREFIX}${op}`, `${LIVE_OP_CACHE_PREFIX}${op}:all`, ...patternKeys])
+        );
+        if (keysToDel.length > 0) {
+          await connection.del(...keysToDel);
+        }
       }
       return;
     }
@@ -194,19 +236,88 @@ async function ensureVendorMarginProtectionSchema() {
     }
 
     try {
-      const [vomColRows] = await pool.execute(
-        "SHOW COLUMNS FROM vendor_operator_margins LIKE 'vendor_margin_percent'"
-      );
+      const [vomCols] = await pool.execute('SHOW COLUMNS FROM vendor_operator_margins');
+      const colMap = new Map(vomCols.map((c) => [c.Field, c]));
+
+      if (!colMap.has('operator_id')) {
+        await pool.execute(
+          "ALTER TABLE vendor_operator_margins ADD COLUMN operator_id VARCHAR(32) NOT NULL DEFAULT '' AFTER vendor_id"
+        );
+      }
+      if (!colMap.has('circle_id')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN circle_id VARCHAR(80) NULL DEFAULT NULL AFTER operator_code'
+        );
+      }
+      if (!colMap.has('min_amount')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN min_amount DECIMAL(12, 2) NOT NULL DEFAULT 1.00 AFTER circle_id'
+        );
+      }
+      if (!colMap.has('max_amount')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN max_amount DECIMAL(12, 2) NOT NULL DEFAULT 100000.00 AFTER min_amount'
+        );
+      }
+      if (!colMap.has('vendor_margin')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN vendor_margin DECIMAL(6, 4) NOT NULL DEFAULT 0.0000 AFTER max_amount'
+        );
+      }
+      if (!colMap.has('stock_limit')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN stock_limit DECIMAL(15, 2) NULL DEFAULT NULL AFTER vendor_margin_percent'
+        );
+      }
+      let addedIsActive = false;
+      if (!colMap.has('is_active')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER cooldown_until'
+        );
+        addedIsActive = true;
+      }
+
+      const marginPctCol = colMap.get('vendor_margin_percent');
       if (
-        vomColRows.length > 0 &&
-        !String(vomColRows[0].Type || '').toLowerCase().includes('(8,4)')
+        marginPctCol &&
+        !String(marginPctCol.Type || '').toLowerCase().includes('(8,4)')
       ) {
         await pool.execute(
           'ALTER TABLE vendor_operator_margins MODIFY COLUMN vendor_margin_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000'
         );
       }
+
+      await pool.execute(
+        "UPDATE vendor_operator_margins SET operator_id = UPPER(TRIM(operator_code)) WHERE operator_id IS NULL OR TRIM(operator_id) = ''"
+      );
+      await pool.execute(
+        'UPDATE vendor_operator_margins SET vendor_margin = LEAST(99.9999, COALESCE(vendor_margin_percent, 0)) WHERE vendor_margin = 0 AND COALESCE(vendor_margin_percent, 0) > 0'
+      );
+      if (addedIsActive) {
+        await pool.execute(
+          'UPDATE vendor_operator_margins SET is_active = COALESCE(is_enabled, 1)'
+        );
+      }
+
+      const [vomIndexes] = await pool.execute('SHOW INDEX FROM vendor_operator_margins');
+      const indexNames = new Set(vomIndexes.map((idx) => idx.Key_name));
+      if (!indexNames.has('idx_vom_vendor')) {
+        await pool.execute(
+          'CREATE INDEX idx_vom_vendor ON vendor_operator_margins (vendor_id)'
+        );
+      }
+      if (!indexNames.has('idx_vom_slab_lookup')) {
+        await pool.execute(
+          'CREATE INDEX idx_vom_slab_lookup ON vendor_operator_margins (vendor_id, operator_id, circle_id, min_amount, max_amount, is_active)'
+        );
+      }
+      if (indexNames.has('uniq_vendor_operator')) {
+        await pool.execute(
+          'ALTER TABLE vendor_operator_margins DROP INDEX uniq_vendor_operator'
+        );
+      }
     } catch (err) {
-      console.warn('[VendorMargin] ALTER vendor_margin_percent warning:', err.message);
+      console.warn('[VendorMargin] ALTER vendor_operator_margins warning:', err.message);
     }
 
     // Backfill vendor_live_margins from vendor_operator_margins where missing
@@ -298,7 +409,7 @@ async function syncLiveStockFromVendorMargins({ operatorCode, circle = 'ALL' }) 
   const { candidates } = await getHighestMarginHealthyVendors({
     operator: op,
     circle: rawCircle,
-    amount: 1,
+    amount: 0,
   });
   if (candidates.length === 0) return;
   const bestMargin = Number(
@@ -328,25 +439,487 @@ async function syncLiveStockFromVendorMargins({ operatorCode, circle = 'ALL' }) 
   }
 }
 
+function formatVendorMarginRuleRow(row, overrideCircle = undefined) {
+  const vm = Number(
+    parseFloatMargin(row.vendor_margin ?? row.vendor_margin_percent ?? 0).toFixed(4)
+  );
+  const um = calculateUserMargin(vm);
+  const normCircle =
+    overrideCircle !== undefined
+      ? normalizeRuleCircleId(overrideCircle)
+      : normalizeRuleCircleId(row.circle_id ?? row.circle);
+  const activeFlag = Boolean(
+    row.is_active !== undefined ? row.is_active : row.is_enabled
+  );
+  const isCoolingDown = Boolean(row.cooldown_until && new Date(row.cooldown_until) > new Date());
+  const op = normalizeOperator(row.operator_id || row.operator_code);
+  return {
+    id: Number(row.id),
+    vendor_id: Number(row.vendor_id),
+    vendor_name: row.vendor_name || '',
+    vendor_priority: Number(row.vendor_priority || 1),
+    vendor_is_active: Boolean(row.vendor_is_active),
+    operator_id: op,
+    operator_code: op,
+    circle_id: normCircle,
+    circle: normCircle || 'ALL',
+    min_amount: Number(Number.parseFloat(row.min_amount ?? 1).toFixed(2)),
+    max_amount: Number(Number.parseFloat(row.max_amount ?? 100000).toFixed(2)),
+    vendor_margin: vm,
+    vendor_margin_percent: vm,
+    user_margin: um,
+    stock_limit:
+      row.stock_limit !== null && row.stock_limit !== undefined && row.stock_limit !== ''
+        ? Number(Number.parseFloat(row.stock_limit).toFixed(2))
+        : null,
+    is_below_spread: vm < PLATFORM_SPREAD_PERCENT,
+    balance_inr: Number(row.balance_inr || 0),
+    v_bal_inr: Number(row.v_bal_inr || 0),
+    consecutive_failures: Number(row.consecutive_failures || 0),
+    cooldown_until: row.cooldown_until || null,
+    is_cooling_down: isCoolingDown,
+    is_active: activeFlag,
+    is_enabled: activeFlag,
+    updated_at: row.updated_at || null,
+  };
+}
+
+async function listVendorMarginRules({ operatorId = null, vendorId = null } = {}) {
+  await ensureVendorMarginProtectionSchema();
+  const filters = ['COALESCE(v.is_deleted, 0) = 0'];
+  const params = [];
+  if (operatorId) {
+    filters.push("UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?");
+    params.push(normalizeOperator(operatorId));
+  }
+  if (vendorId && Number.isInteger(Number(vendorId))) {
+    filters.push('vom.vendor_id = ?');
+    params.push(Number(vendorId));
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+            v.balance_inr, v.v_bal_inr
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE ${filters.join(' AND ')}
+     ORDER BY COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code) ASC,
+              CASE WHEN vom.circle_id IS NULL THEN 0 ELSE 1 END,
+              vom.circle_id ASC,
+              vom.min_amount ASC,
+              COALESCE(vom.vendor_margin, vom.vendor_margin_percent) DESC,
+              v.priority ASC,
+              vom.id ASC`,
+    params
+  );
+
+  return rows.map((row) => formatVendorMarginRuleRow(row));
+}
+
+async function createVendorMarginRule({
+  vendorId,
+  operatorId,
+  operatorCode,
+  circleId = null,
+  circle = null,
+  minAmount = 1,
+  maxAmount = 100000,
+  vendorMargin = 0,
+  stockLimit = null,
+  isActive = true,
+  source = 'ADMIN_MANUAL',
+}) {
+  await ensureVendorMarginProtectionSchema();
+
+  const vid = Number(vendorId);
+  const op = normalizeOperator(operatorId || operatorCode);
+  if (!Number.isInteger(vid) || vid <= 0 || !op) {
+    throw new Error('Valid vendor_id and operator_id are required');
+  }
+
+  const [vendorRows] = await pool.execute(
+    'SELECT id, name, priority, is_active, balance_inr, v_bal_inr FROM vendors WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
+    [vid]
+  );
+  if (vendorRows.length === 0) {
+    return null;
+  }
+  const vendor = vendorRows[0];
+
+  const cleanCircleId = normalizeRuleCircleId(circleId !== undefined ? circleId : circle);
+  const minAmt =
+    minAmount !== undefined && minAmount !== null && String(minAmount).trim() !== ''
+      ? Number.parseFloat(minAmount)
+      : 1;
+  const maxAmt =
+    maxAmount !== undefined && maxAmount !== null && String(maxAmount).trim() !== ''
+      ? Number.parseFloat(maxAmount)
+      : 100000;
+  if (!Number.isFinite(minAmt) || minAmt < 0) {
+    throw new Error('min_amount must be a valid non-negative number');
+  }
+  if (!Number.isFinite(maxAmt) || maxAmt < minAmt) {
+    throw new Error('max_amount must be >= min_amount');
+  }
+
+  const parsedMargin = Number.parseFloat(vendorMargin ?? 0);
+  if (!Number.isFinite(parsedMargin) || parsedMargin < 0 || parsedMargin > 100) {
+    throw new Error('vendor_margin must be between 0 and 100');
+  }
+  const cleanMargin = Number(parsedMargin.toFixed(4));
+  const cleanUserMargin = calculateUserMargin(cleanMargin);
+
+  let cleanStockLimit = null;
+  if (stockLimit !== undefined && stockLimit !== null && String(stockLimit).trim() !== '') {
+    const parsedStock = Number.parseFloat(stockLimit);
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+      throw new Error('stock_limit must be >= 0');
+    }
+    cleanStockLimit = Number(parsedStock.toFixed(2));
+  }
+
+  const activeInt = isActive === false || isActive === 0 || isActive === '0' ? 0 : 1;
+
+  const [ins] = await pool.execute(
+    `INSERT INTO vendor_operator_margins
+       (vendor_id, operator_id, operator_code, circle_id, min_amount, max_amount, vendor_margin, vendor_margin_percent, stock_limit, is_active, is_enabled)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      vid,
+      op,
+      op,
+      cleanCircleId,
+      Number(minAmt.toFixed(2)),
+      Number(maxAmt.toFixed(2)),
+      cleanMargin,
+      cleanMargin,
+      cleanStockLimit,
+      activeInt,
+      activeInt,
+    ]
+  );
+
+  await pool.execute(
+    `INSERT INTO vendor_live_margins
+       (vendor_id, operator_code, circle, vendor_margin, user_margin, is_enabled, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       vendor_margin = VALUES(vendor_margin),
+       user_margin = VALUES(user_margin),
+       is_enabled = VALUES(is_enabled),
+       source = VALUES(source)`,
+    [vid, op, cleanCircleId ? normalizeCircleUpper(cleanCircleId) : 'ALL', cleanMargin, cleanUserMargin, activeInt, source]
+  );
+
+  await invalidateLiveOpStatsCache(op);
+  await syncLiveStockFromVendorMargins({ operatorCode: op, circle: cleanCircleId || 'ALL' }).catch(() => {});
+
+  emitMarginUpdated({
+    source,
+    vendor_id: vid,
+    vendor_name: vendor.name,
+    operator_code: op,
+    circle: cleanCircleId || 'ALL',
+    vendor_margin_percent: cleanMargin,
+    user_margin: cleanUserMargin,
+    is_enabled: Boolean(activeInt),
+  }).catch(() => {});
+  emitStockUpdated({
+    action: 'vendor_margin_rule_created',
+    operator: op,
+    circle: cleanCircleId || 'ALL',
+    vendor_id: vid,
+  }).catch(() => {});
+
+  const [createdRows] = await pool.execute(
+    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+            v.balance_inr, v.v_bal_inr
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE vom.id = ?
+     LIMIT 1`,
+    [ins.insertId]
+  );
+  return createdRows.length > 0 ? formatVendorMarginRuleRow(createdRows[0]) : null;
+}
+
+async function updateVendorMarginRule(ruleId, payload = {}) {
+  await ensureVendorMarginProtectionSchema();
+  const rid = Number(ruleId);
+  if (!Number.isInteger(rid) || rid <= 0) {
+    throw new Error('Valid margin rule ID is required');
+  }
+
+  const [existingRows] = await pool.execute(
+    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+            v.balance_inr, v.v_bal_inr
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE vom.id = ?
+     LIMIT 1`,
+    [rid]
+  );
+  if (existingRows.length === 0) {
+    return null;
+  }
+  const current = existingRows[0];
+  const oldOp = normalizeOperator(current.operator_id || current.operator_code);
+  const nextVendorId =
+    payload.vendorId !== undefined && payload.vendorId !== null && payload.vendorId !== ''
+      ? Number(payload.vendorId)
+      : Number(current.vendor_id);
+  const nextOp =
+    payload.operatorId !== undefined || payload.operatorCode !== undefined
+      ? normalizeOperator(payload.operatorId || payload.operatorCode || oldOp)
+      : oldOp;
+
+  const nextCircleId =
+    payload.circleId !== undefined || payload.circle !== undefined
+      ? normalizeRuleCircleId(payload.circleId !== undefined ? payload.circleId : payload.circle)
+      : normalizeRuleCircleId(current.circle_id);
+
+  const nextMinAmount =
+    payload.minAmount !== undefined && payload.minAmount !== null && String(payload.minAmount).trim() !== ''
+      ? Number.parseFloat(payload.minAmount)
+      : Number(current.min_amount ?? 1);
+  const nextMaxAmount =
+    payload.maxAmount !== undefined && payload.maxAmount !== null && String(payload.maxAmount).trim() !== ''
+      ? Number.parseFloat(payload.maxAmount)
+      : Number(current.max_amount ?? 100000);
+
+  if (!Number.isFinite(nextMinAmount) || nextMinAmount < 0) {
+    throw new Error('min_amount must be a valid non-negative number');
+  }
+  if (!Number.isFinite(nextMaxAmount) || nextMaxAmount < nextMinAmount) {
+    throw new Error('max_amount must be >= min_amount');
+  }
+
+  const oldMargin = Number(
+    parseFloatMargin(current.vendor_margin ?? current.vendor_margin_percent ?? 0).toFixed(4)
+  );
+  const rawMargin = payload.vendorMargin;
+  const nextMargin =
+    rawMargin !== undefined && rawMargin !== null && String(rawMargin).trim() !== ''
+      ? Number(Number.parseFloat(rawMargin).toFixed(4))
+      : oldMargin;
+
+  if (!Number.isFinite(nextMargin) || nextMargin < 0 || nextMargin > 100) {
+    throw new Error('vendor_margin must be between 0 and 100');
+  }
+
+  let nextStockLimit =
+    current.stock_limit !== null && current.stock_limit !== undefined
+      ? Number(Number.parseFloat(current.stock_limit).toFixed(2))
+      : null;
+  if (payload.stockLimit !== undefined) {
+    if (payload.stockLimit === null || String(payload.stockLimit).trim() === '') {
+      nextStockLimit = null;
+    } else {
+      const parsedStock = Number.parseFloat(payload.stockLimit);
+      if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+        throw new Error('stock_limit must be >= 0');
+      }
+      nextStockLimit = Number(parsedStock.toFixed(2));
+    }
+  }
+
+  const currentActive = Boolean(
+    current.is_active !== undefined ? current.is_active : current.is_enabled
+  );
+  const nextActive =
+    payload.isActive !== undefined ? Boolean(payload.isActive) : currentActive;
+  const activeInt = nextActive ? 1 : 0;
+  const nextUserMargin = calculateUserMargin(nextMargin);
+  const source = payload.source || 'ADMIN_MANUAL';
+
+  await pool.execute(
+    `UPDATE vendor_operator_margins
+     SET vendor_id = ?, operator_id = ?, operator_code = ?, circle_id = ?,
+         min_amount = ?, max_amount = ?, vendor_margin = ?, vendor_margin_percent = ?,
+         stock_limit = ?, is_active = ?, is_enabled = ?
+     WHERE id = ?`,
+    [
+      nextVendorId,
+      nextOp,
+      nextOp,
+      nextCircleId,
+      Number(nextMinAmount.toFixed(2)),
+      Number(nextMaxAmount.toFixed(2)),
+      nextMargin,
+      nextMargin,
+      nextStockLimit,
+      activeInt,
+      activeInt,
+      rid,
+    ]
+  );
+
+  await pool.execute(
+    `INSERT INTO vendor_live_margins
+       (vendor_id, operator_code, circle, vendor_margin, user_margin, is_enabled, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       vendor_margin = VALUES(vendor_margin),
+       user_margin = VALUES(user_margin),
+       is_enabled = VALUES(is_enabled),
+       source = VALUES(source)`,
+    [
+      nextVendorId,
+      nextOp,
+      nextCircleId ? normalizeCircleUpper(nextCircleId) : 'ALL',
+      nextMargin,
+      nextUserMargin,
+      activeInt,
+      source,
+    ]
+  );
+
+  let logEntry = null;
+  const marginDiff = Number((nextMargin - oldMargin).toFixed(4));
+  const isDrop = marginDiff < -0.0001;
+  if (Math.abs(marginDiff) >= 0.0001) {
+    const [ins] = await pool.execute(
+      `INSERT INTO vendor_margin_logs
+         (vendor_id, vendor_name, operator_code, circle, old_margin, new_margin, user_margin, margin_diff, is_drop, is_acknowledged, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [
+        nextVendorId,
+        current.vendor_name || '',
+        nextOp,
+        nextCircleId || 'ALL',
+        oldMargin,
+        nextMargin,
+        nextUserMargin,
+        marginDiff,
+        isDrop ? 1 : 0,
+        source,
+      ]
+    );
+    logEntry = {
+      id: ins.insertId,
+      vendor_id: nextVendorId,
+      vendor_name: current.vendor_name || '',
+      operator_code: nextOp,
+      circle: nextCircleId || 'ALL',
+      old_margin: oldMargin,
+      new_margin: nextMargin,
+      user_margin: nextUserMargin,
+      margin_diff: marginDiff,
+      is_drop: isDrop,
+      is_acknowledged: false,
+      source,
+    };
+  }
+
+  await invalidateLiveOpStatsCache(oldOp !== nextOp ? [oldOp, nextOp] : [nextOp]);
+  await syncLiveStockFromVendorMargins({ operatorCode: nextOp, circle: nextCircleId || 'ALL' }).catch(() => {});
+
+  emitMarginUpdated({
+    source,
+    vendor_id: nextVendorId,
+    vendor_name: current.vendor_name || '',
+    operator_code: nextOp,
+    circle: nextCircleId || 'ALL',
+    old_margin: oldMargin,
+    vendor_margin_percent: nextMargin,
+    user_margin: nextUserMargin,
+    is_drop: isDrop,
+    is_enabled: nextActive,
+  }).catch(() => {});
+  emitStockUpdated({
+    action: 'vendor_margin_rule_updated',
+    operator: nextOp,
+    circle: nextCircleId || 'ALL',
+    vendor_id: nextVendorId,
+    user_margin: nextUserMargin,
+  }).catch(() => {});
+  if (isDrop) {
+    emitAdminNavCounts().catch(() => {});
+  }
+
+  const [updatedRows] = await pool.execute(
+    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
+            v.balance_inr, v.v_bal_inr
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE vom.id = ?
+     LIMIT 1`,
+    [rid]
+  );
+
+  return {
+    vendor_margin: updatedRows.length > 0 ? formatVendorMarginRuleRow(updatedRows[0]) : null,
+    log: logEntry,
+    is_drop: isDrop,
+  };
+}
+
+async function deleteVendorMarginRule(ruleId) {
+  await ensureVendorMarginProtectionSchema();
+  const rid = Number(ruleId);
+  if (!Number.isInteger(rid) || rid <= 0) {
+    return null;
+  }
+  const [rows] = await pool.execute(
+    'SELECT id, vendor_id, COALESCE(NULLIF(operator_id, ""), operator_code) AS op, circle_id FROM vendor_operator_margins WHERE id = ? LIMIT 1',
+    [rid]
+  );
+  if (rows.length === 0) return null;
+  const target = rows[0];
+  await pool.execute('DELETE FROM vendor_operator_margins WHERE id = ?', [rid]);
+  const op = normalizeOperator(target.op);
+  await invalidateLiveOpStatsCache(op);
+  emitMarginUpdated({
+    action: 'vendor_margin_rule_deleted',
+    operator_code: op,
+    vendor_id: Number(target.vendor_id),
+  }).catch(() => {});
+  emitStockUpdated({
+    action: 'vendor_margin_rule_deleted',
+    operator: op,
+    vendor_id: Number(target.vendor_id),
+  }).catch(() => {});
+  return { id: rid, operator_id: op, vendor_id: Number(target.vendor_id) };
+}
+
 /**
  * Update a vendor's live margin (admin manual edit or vendor API sync), recalculate user_margin,
  * log the margin change / drop alert, sync Live Stock, and emit Socket.io updates.
+ * Supports optional ruleId to update a specific slab directly.
  */
 async function updateVendorLiveMargin({
+  ruleId = null,
   vendorId,
   operatorCode,
   circle = 'ALL',
+  minAmount,
+  maxAmount,
   vendorMargin,
+  stockLimit,
   isEnabled,
   source = 'ADMIN_MANUAL',
   syncStock = true,
 }) {
   await ensureVendorMarginProtectionSchema();
 
+  if (ruleId && Number.isInteger(Number(ruleId)) && Number(ruleId) > 0) {
+    return updateVendorMarginRule(Number(ruleId), {
+      vendorId,
+      operatorId: operatorCode,
+      circleId: circle,
+      minAmount,
+      maxAmount,
+      vendorMargin,
+      stockLimit,
+      isActive: isEnabled,
+      source,
+    });
+  }
+
   const vid = Number(vendorId);
   const op = normalizeOperator(operatorCode);
-  const cleanCircle = String(circle || 'ALL').trim().slice(0, 80) || 'ALL';
-  const circleUpper = normalizeCircleUpper(cleanCircle);
+  const normCircle = normalizeRuleCircleId(circle);
+  const circleUpper = normCircle ? normalizeCircleUpper(normCircle) : 'ALL';
 
   if (!Number.isInteger(vid) || vid <= 0 || !op) {
     throw new Error('Valid vendorId and operatorCode are required');
@@ -361,180 +934,69 @@ async function updateVendorLiveMargin({
   }
   const vendor = vendorRows[0];
 
-  const [prevLiveRows] = await pool.execute(
-    `SELECT vendor_margin, is_enabled
-     FROM vendor_live_margins
-     WHERE vendor_id = ? AND UPPER(TRIM(operator_code)) = ? AND UPPER(TRIM(circle)) = ?
-     LIMIT 1`,
-    [vid, op, circleUpper]
-  );
   const [prevVomRows] = await pool.execute(
-    `SELECT vendor_margin_percent, is_enabled, consecutive_failures, cooldown_until, updated_at
+    `SELECT *
      FROM vendor_operator_margins
-     WHERE vendor_id = ? AND UPPER(TRIM(operator_code)) = ?
+     WHERE vendor_id = ?
+       AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?
+       AND (
+         (? IS NULL AND circle_id IS NULL)
+         OR (? IS NOT NULL AND UPPER(TRIM(COALESCE(circle_id, ''))) = ?)
+       )
+     ORDER BY id ASC
      LIMIT 1`,
-    [vid, op]
+    [vid, op, normCircle, normCircle, circleUpper]
   );
 
-  const hadExistingRecord = prevLiveRows.length > 0 || prevVomRows.length > 0;
-  const oldMargin = Number(
-    parseFloatMargin(
-      prevLiveRows[0]?.vendor_margin ?? prevVomRows[0]?.vendor_margin_percent ?? 0
-    ).toFixed(4)
-  );
-
-  const parsedNextMargin =
-    vendorMargin !== undefined && vendorMargin !== null && vendorMargin !== ''
-      ? Number.parseFloat(vendorMargin)
-      : oldMargin;
-
-  if (!Number.isFinite(parsedNextMargin) || parsedNextMargin < 0 || parsedNextMargin > 100) {
-    throw new Error('vendor_margin_percent must be between 0 and 100');
+  // Fallback to default/first slab for that vendor+operator when updating legacy All-Circles view
+  let existingSlab = prevVomRows[0] || null;
+  if (!existingSlab && !normCircle) {
+    const [anyVomRows] = await pool.execute(
+      `SELECT *
+       FROM vendor_operator_margins
+       WHERE vendor_id = ?
+         AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?
+       ORDER BY CASE WHEN circle_id IS NULL THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`,
+      [vid, op]
+    );
+    existingSlab = anyVomRows[0] || null;
   }
 
-  const nextMargin = Number(parsedNextMargin.toFixed(4));
-  const nextUserMargin = calculateUserMargin(nextMargin);
-  const currentEnabled = Boolean(
-    prevLiveRows[0]?.is_enabled ?? prevVomRows[0]?.is_enabled ?? true
-  );
-  const nextEnabled = isEnabled !== undefined ? Boolean(isEnabled) : currentEnabled;
-
-  await pool.execute(
-    `INSERT INTO vendor_live_margins
-       (vendor_id, operator_code, circle, vendor_margin, user_margin, is_enabled, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       vendor_margin = VALUES(vendor_margin),
-       user_margin = VALUES(user_margin),
-       is_enabled = VALUES(is_enabled),
-       source = VALUES(source)`,
-    [vid, op, circleUpper, nextMargin, nextUserMargin, nextEnabled ? 1 : 0, source]
-  );
-
-  if (circleUpper === 'ALL' || prevVomRows.length === 0) {
-    await pool.execute(
-      `INSERT INTO vendor_operator_margins
-         (vendor_id, operator_code, vendor_margin_percent, is_enabled)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         vendor_margin_percent = VALUES(vendor_margin_percent),
-         is_enabled = VALUES(is_enabled)`,
-      [vid, op, nextMargin, nextEnabled ? 1 : 0]
-    );
-  }
-
-  let logEntry = null;
-  const marginDiff = Number((nextMargin - oldMargin).toFixed(4));
-  const isDrop = marginDiff < -0.0001;
-
-  if (hadExistingRecord && Math.abs(marginDiff) >= 0.0001) {
-    const [ins] = await pool.execute(
-      `INSERT INTO vendor_margin_logs
-         (vendor_id, vendor_name, operator_code, circle, old_margin, new_margin, user_margin, margin_diff, is_drop, is_acknowledged, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        vid,
-        vendor.name,
-        op,
-        circleUpper,
-        oldMargin,
-        nextMargin,
-        nextUserMargin,
-        marginDiff,
-        isDrop ? 1 : 0,
-        0,
-        source,
-      ]
-    );
-
-    logEntry = {
-      id: ins.insertId,
-      vendor_id: vid,
-      vendor_name: vendor.name,
-      operator_code: op,
-      circle: circleUpper,
-      old_margin: oldMargin,
-      new_margin: nextMargin,
-      user_margin: nextUserMargin,
-      margin_diff: marginDiff,
-      is_drop: isDrop,
-      is_acknowledged: false,
+  if (existingSlab) {
+    return updateVendorMarginRule(existingSlab.id, {
+      vendorId: vid,
+      operatorId: op,
+      circleId: normCircle !== null ? normCircle : normalizeRuleCircleId(existingSlab.circle_id),
+      minAmount,
+      maxAmount,
+      vendorMargin,
+      stockLimit,
+      isActive: isEnabled,
       source,
-    };
-  }
-
-  if (syncStock) {
-    await syncLiveStockFromVendorMargins({ operatorCode: op, circle: circleUpper }).catch((err) => {
-      console.warn('[VendorMargin] syncLiveStockFromVendorMargins warning:', err.message);
     });
   }
 
-  const [updatedRows] = await pool.execute(
-    `SELECT vom.*, v.name AS vendor_name, v.priority AS vendor_priority, v.is_active AS vendor_is_active,
-            v.balance_inr, v.v_bal_inr
-     FROM vendor_operator_margins vom
-     JOIN vendors v ON v.id = vom.vendor_id
-     WHERE vom.vendor_id = ? AND UPPER(TRIM(vom.operator_code)) = ?
-     LIMIT 1`,
-    [vid, op]
-  );
-
-  emitMarginUpdated({
+  const created = await createVendorMarginRule({
+    vendorId: vid,
+    operatorId: op,
+    circleId: normCircle,
+    minAmount: minAmount ?? 1,
+    maxAmount: maxAmount ?? 100000,
+    vendorMargin: vendorMargin ?? 0,
+    stockLimit: stockLimit ?? null,
+    isActive: isEnabled !== undefined ? Boolean(isEnabled) : true,
     source,
-    vendor_id: vid,
-    vendor_name: vendor.name,
-    operator_code: op,
-    circle: circleUpper,
-    old_margin: oldMargin,
-    vendor_margin_percent: nextMargin,
-    user_margin: nextUserMargin,
-    is_drop: isDrop,
-    is_enabled: nextEnabled,
-  }).catch(() => {});
+  });
 
-  emitStockUpdated({
-    action: 'vendor_margin_updated',
-    operator: op,
-    circle: circleUpper,
-    vendor_id: vid,
-    user_margin: nextUserMargin,
-  }).catch(() => {});
-
-  await invalidateLiveOpStatsCache(op);
-
-  if (isDrop) {
-    emitAdminNavCounts().catch(() => {});
+  if (!syncStock) {
+    // Still emit done inside createVendorMarginRule
   }
 
-  const updatedRow = updatedRows[0];
-  const isCoolingDown = Boolean(
-    updatedRow?.cooldown_until && new Date(updatedRow.cooldown_until) > new Date()
-  );
-
   return {
-    vendor_margin: updatedRow
-      ? {
-          id: updatedRow.id,
-          vendor_id: Number(updatedRow.vendor_id),
-          vendor_name: updatedRow.vendor_name,
-          vendor_priority: Number(updatedRow.vendor_priority),
-          vendor_is_active: Boolean(updatedRow.vendor_is_active),
-          operator_code: updatedRow.operator_code,
-          circle: circleUpper,
-          vendor_margin_percent: nextMargin,
-          user_margin: nextUserMargin,
-          is_below_spread: nextMargin < PLATFORM_SPREAD_PERCENT,
-          balance_inr: Number(updatedRow.balance_inr || 0),
-          v_bal_inr: Number(updatedRow.v_bal_inr || 0),
-          consecutive_failures: Number(updatedRow.consecutive_failures || 0),
-          cooldown_until: updatedRow.cooldown_until,
-          is_cooling_down: isCoolingDown,
-          is_enabled: nextEnabled,
-          updated_at: updatedRow.updated_at,
-        }
-      : null,
-    log: logEntry,
-    is_drop: isDrop,
+    vendor_margin: created,
+    log: null,
+    is_drop: false,
   };
 }
 
@@ -561,8 +1023,9 @@ async function syncVendorMarginsFromApi({ vendorId, margins = [], source = 'VEND
 }
 
 /**
- * Fetch all active, healthy, enabled vendors with sufficient balance for (operator, circle, amount),
- * sorted strictly by HIGHEST current vendor_margin DESC, then priority ASC, id ASC.
+ * Fetch all active, healthy, enabled vendor margin rules matching (operator, circle, amount)
+ * and sufficient balance/stock_limit, sorted strictly by HIGHEST vendor_margin DESC,
+ * circle specificity DESC, then vendor priority ASC, id ASC.
  */
 async function getHighestMarginHealthyVendors({
   operator,
@@ -574,10 +1037,7 @@ async function getHighestMarginHealthyVendors({
   await ensureVendorMarginProtectionSchema();
 
   const op = normalizeOperator(operator);
-  const rawCircle = String(circle || 'ALL').trim() || 'ALL';
-  const circleAliases =
-    normalizeCircleUpper(rawCircle) === 'ALL' ? ['ALL'] : expandCircleAliases(rawCircle);
-  const circlePlaceholders = circleAliases.map(() => '?').join(', ');
+  const rawCircle = normalizeRuleCircleId(circle);
   const cleanAmount = Number(Number.parseFloat(amount || 0).toFixed(4));
   const excludedSet = new Set(
     (excludeVendorIds || [])
@@ -585,112 +1045,185 @@ async function getHighestMarginHealthyVendors({
       .map((id) => Number(id))
   );
 
-  const [rows] = await executor.execute(
+  // Query active non-deleted vendors paired with matching vendor_operator_margins rules (multi-slab)
+  const [vomRows] = await executor.execute(
     `SELECT v.*,
-            COALESCE(
-              (SELECT vlm_c.vendor_margin
-               FROM vendor_live_margins vlm_c
-               WHERE vlm_c.vendor_id = v.id
-                 AND UPPER(TRIM(vlm_c.operator_code)) = ?
-                 AND UPPER(TRIM(vlm_c.circle)) IN (${circlePlaceholders})
-               ORDER BY FIELD(UPPER(TRIM(vlm_c.circle)), ${circlePlaceholders})
-               LIMIT 1),
-              vlm_all.vendor_margin,
-              vom.vendor_margin_percent,
-              0
-            ) AS effective_vendor_margin,
-            COALESCE(
-              (SELECT vlm_c2.is_enabled
-               FROM vendor_live_margins vlm_c2
-               WHERE vlm_c2.vendor_id = v.id
-                 AND UPPER(TRIM(vlm_c2.operator_code)) = ?
-                 AND UPPER(TRIM(vlm_c2.circle)) IN (${circlePlaceholders})
-               ORDER BY FIELD(UPPER(TRIM(vlm_c2.circle)), ${circlePlaceholders})
-               LIMIT 1),
-              vlm_all.is_enabled,
-              vom.is_enabled,
-              1
-            ) AS effective_is_enabled,
-            vom.cooldown_until
+            vom.id AS rule_id,
+            COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code) AS rule_operator_id,
+            vom.circle_id AS rule_circle_id,
+            vom.min_amount AS rule_min_amount,
+            vom.max_amount AS rule_max_amount,
+            COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0) AS rule_vendor_margin,
+            vom.stock_limit AS rule_stock_limit,
+            COALESCE(vom.is_active, vom.is_enabled, 1) AS rule_is_active,
+            vom.cooldown_until AS rule_cooldown_until
+     FROM vendor_operator_margins vom
+     JOIN vendors v ON v.id = vom.vendor_id
+     WHERE UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) = ?
+       AND v.is_active = 1
+       AND COALESCE(v.is_deleted, 0) = 0
+     ORDER BY v.priority ASC, v.id ASC, vom.id ASC`,
+    [op]
+  );
+
+  // Also load active vendors that have no vendor_operator_margins row for this operator yet (vendor_live_margins fallback)
+  const vendorsWithVomRows = new Set(vomRows.map((r) => Number(r.id)));
+  const [fallbackVendorRows] = await executor.execute(
+    `SELECT v.*,
+            vlm.vendor_margin AS fallback_live_margin,
+            vlm.circle AS fallback_circle,
+            vlm.is_enabled AS fallback_is_enabled
      FROM vendors v
-     LEFT JOIN vendor_live_margins vlm_all
-       ON vlm_all.vendor_id = v.id
-      AND UPPER(TRIM(vlm_all.operator_code)) = ?
-      AND UPPER(TRIM(vlm_all.circle)) = 'ALL'
-     LEFT JOIN vendor_operator_margins vom
-       ON vom.vendor_id = v.id
-      AND UPPER(TRIM(vom.operator_code)) = ?
+     LEFT JOIN vendor_live_margins vlm
+       ON vlm.vendor_id = v.id
+      AND UPPER(TRIM(vlm.operator_code)) = ?
      WHERE v.is_active = 1
        AND COALESCE(v.is_deleted, 0) = 0
      ORDER BY v.priority ASC, v.id ASC`,
-    [
-      op,
-      ...circleAliases,
-      ...circleAliases,
-      op,
-      ...circleAliases,
-      ...circleAliases,
-      op,
-      op,
-    ]
+    [op]
   );
 
+  const syntheticFallbackRows = [];
+  for (const row of fallbackVendorRows) {
+    if (vendorsWithVomRows.has(Number(row.id))) continue;
+    syntheticFallbackRows.push({
+      ...row,
+      rule_id: null,
+      rule_operator_id: op,
+      rule_circle_id: normalizeRuleCircleId(row.fallback_circle),
+      rule_min_amount: 1,
+      rule_max_amount: 100000,
+      rule_vendor_margin: row.fallback_live_margin ?? 0,
+      rule_stock_limit: null,
+      rule_is_active: row.fallback_is_enabled ?? 1,
+      rule_cooldown_until: null,
+    });
+  }
+
+  const allRuleRows = [...vomRows, ...syntheticFallbackRows];
   const now = new Date();
-  const healthyRows = rows.filter((row) => {
+
+  const healthyCircleRules = allRuleRows.filter((row) => {
     if (excludedSet.has(Number(row.id))) return false;
-    if (Number(row.effective_is_enabled) === 0) return false;
-    if (row.cooldown_until && new Date(row.cooldown_until) > now) return false;
+    if (Number(row.rule_is_active) === 0) return false;
+    if (row.rule_cooldown_until && new Date(row.rule_cooldown_until) > now) return false;
     if (String(row.vendor_type || '').toLowerCase() === 'defaultfailed') return false;
+    if (!ruleCircleMatchesQuery(row.rule_circle_id, rawCircle)) return false;
     return true;
   });
 
-  if (healthyRows.length === 0) {
+  if (healthyCircleRules.length === 0) {
     return {
       candidates: [],
+      matchedRules: [],
       insufficientBalance: false,
+      outOfAmountRange: false,
       allVendorsBelowSpread: false,
     };
   }
 
-  const hasAnyVendorBalanceTracking = healthyRows.some((row) => {
+  const amountMatchedRules =
+    cleanAmount > 0
+      ? healthyCircleRules.filter((row) => {
+          const minAmt = Number(Number.parseFloat(row.rule_min_amount ?? 1).toFixed(2));
+          const maxAmt = Number(Number.parseFloat(row.rule_max_amount ?? 100000).toFixed(2));
+          return cleanAmount >= minAmt && cleanAmount <= maxAmt;
+        })
+      : healthyCircleRules;
+
+  if (cleanAmount > 0 && amountMatchedRules.length === 0) {
+    return {
+      candidates: [],
+      matchedRules: [],
+      insufficientBalance: false,
+      outOfAmountRange: true,
+      allVendorsBelowSpread: false,
+    };
+  }
+
+  const hasAnyVendorBalanceTracking = amountMatchedRules.some((row) => {
     const bal = getVendorEffectiveBalance(row);
-    return bal.rawBalance > 0 || Number(row.credit_bal || 0) > 0;
+    const hasCap = row.rule_stock_limit !== null && row.rule_stock_limit !== undefined;
+    return bal.rawBalance > 0 || Number(row.credit_bal || 0) > 0 || hasCap;
   });
 
-  const fundedRows = healthyRows.filter((row) => {
+  const fundedRules = amountMatchedRules.filter((row) => {
     const { rawBalance, usableBalance } = getVendorEffectiveBalance(row);
     const hasConfiguredBalance = rawBalance > 0 || Number(row.credit_bal || 0) > 0;
+    const hasCap = row.rule_stock_limit !== null && row.rule_stock_limit !== undefined;
+    const stockLimit = hasCap ? Math.max(0, Number.parseFloat(row.rule_stock_limit)) : null;
+
+    if (cleanAmount <= 0) {
+      return true;
+    }
+    if (stockLimit !== null) {
+      const effectiveRuleStock = hasConfiguredBalance
+        ? Math.min(usableBalance, stockLimit)
+        : stockLimit;
+      return effectiveRuleStock >= cleanAmount;
+    }
     if (hasConfiguredBalance) {
       return usableBalance >= cleanAmount;
     }
-    // If any vendor tracks balances, zero-balance vendors do NOT qualify ahead of funded vendors
     return !hasAnyVendorBalanceTracking;
   });
 
-  const normalized = fundedRows
+  const normalizedRules = fundedRules
     .map((row) => {
-      const vm = Number(parseFloatMargin(row.effective_vendor_margin).toFixed(4));
+      const vm = Number(parseFloatMargin(row.rule_vendor_margin).toFixed(4));
+      const { rawBalance, usableBalance } = getVendorEffectiveBalance(row);
+      const hasConfiguredBalance = rawBalance > 0 || Number(row.credit_bal || 0) > 0;
+      const hasCap = row.rule_stock_limit !== null && row.rule_stock_limit !== undefined;
+      const stockLimit = hasCap ? Number(Math.max(0, Number.parseFloat(row.rule_stock_limit)).toFixed(2)) : null;
+      const ruleUsableStock =
+        stockLimit !== null
+          ? Number((hasConfiguredBalance ? Math.min(usableBalance, stockLimit) : stockLimit).toFixed(2))
+          : Number(Math.max(0, usableBalance).toFixed(2));
+      const normRuleCircle = normalizeRuleCircleId(row.rule_circle_id);
+      const isCircleSpecific = isExactOrAliasCircleRule(normRuleCircle, rawCircle);
+
       return {
         ...row,
         id: Number(row.id),
+        rule_id: row.rule_id ? Number(row.rule_id) : null,
         priority: Number(row.priority || 1),
+        circle_id: normRuleCircle,
+        min_amount: Number(Number.parseFloat(row.rule_min_amount ?? 1).toFixed(2)),
+        max_amount: Number(Number.parseFloat(row.rule_max_amount ?? 100000).toFixed(2)),
         vendor_margin: vm,
         vendor_margin_percent: vm,
         user_margin: calculateUserMargin(vm),
-        usable_balance: getVendorEffectiveBalance(row).usableBalance,
+        stock_limit: stockLimit,
+        usable_balance: usableBalance,
+        has_configured_bal: hasConfiguredBalance,
+        rule_usable_stock: ruleUsableStock,
+        is_circle_specific: isCircleSpecific,
       };
     })
     .sort((a, b) => {
       if (b.vendor_margin !== a.vendor_margin) return b.vendor_margin - a.vendor_margin;
+      if (b.is_circle_specific !== a.is_circle_specific) return b.is_circle_specific ? 1 : -1;
       if (a.priority !== b.priority) return a.priority - b.priority;
-      return a.id - b.id;
+      if (a.id !== b.id) return a.id - b.id;
+      return (a.rule_id || 0) - (b.rule_id || 0);
     });
 
+  // Deduplicate by vendor_id while preserving highest-margin matching rule per vendor
+  const candidates = [];
+  const seenVendorIds = new Set();
+  for (const rule of normalizedRules) {
+    if (seenVendorIds.has(rule.id)) continue;
+    seenVendorIds.add(rule.id);
+    candidates.push(rule);
+  }
+
   return {
-    candidates: normalized,
-    insufficientBalance: healthyRows.length > 0 && normalized.length === 0,
+    candidates,
+    matchedRules: normalizedRules,
+    insufficientBalance: amountMatchedRules.length > 0 && normalizedRules.length === 0,
+    outOfAmountRange: false,
     allVendorsBelowSpread:
-      normalized.length > 0 && normalized.every((v) => v.vendor_margin < PLATFORM_SPREAD_PERCENT),
+      candidates.length > 0 && candidates.every((v) => v.vendor_margin < PLATFORM_SPREAD_PERCENT),
   };
 }
 
@@ -766,10 +1299,16 @@ const STANDARD_OPERATORS = [
   'SUN_DIRECT',
 ];
 
-async function getHighestActiveVendorMargin(operatorId, amount = 0, executor = pool) {
+async function getHighestActiveVendorMargin(
+  operatorId,
+  amount = 0,
+  executor = pool,
+  circleId = null
+) {
   const stats = await getUserLiveOperatorStats({
     userId: null,
     operatorId,
+    circleId,
     amount,
     executor,
   });
@@ -783,12 +1322,14 @@ async function getHighestActiveVendorMargin(operatorId, amount = 0, executor = p
 
 /**
  * SINGLE SOURCE OF TRUTH for a user's live operator margin, available stock, and admin status.
- * Uses Redis cache (`live_op_stats:${op}`, 8s TTL) with graceful fallback to MySQL if Redis is down.
+ * Matches Operator + Circle (exact/alias or All Circles NULL fallback) + Amount-Range + Stock Cap rules.
+ * Uses Redis cache (`live_op_stats:${op}:${circleKey}`, 8s TTL) with graceful MySQL fallback.
  * Platform spread (`role_spread = 1.0%`) is subtracted ONCE here — never anywhere else on top.
  */
 async function getUserLiveOperatorStats({
   userId = null,
   operatorId,
+  circleId = null,
   amount = 0,
   executor = pool,
   bypassCache = false,
@@ -797,10 +1338,14 @@ async function getUserLiveOperatorStats({
   await ensureOperatorStocksSetup();
 
   const op = normalizeOperator(operatorId);
+  const normCircleId = normalizeRuleCircleId(circleId);
+  const circleCacheKey = getCanonicalCircleCacheKey(normCircleId);
+
   if (!op) {
     return {
       operator_id: '',
       operator_name: '',
+      circle_id: normCircleId,
       role_spread: PLATFORM_SPREAD_PERCENT,
       highest_vendor_margin: 0,
       available_margin: 0,
@@ -811,13 +1356,14 @@ async function getUserLiveOperatorStats({
       max_amount: 5000,
       best_vendor: null,
       insufficient_vendor_balance: false,
+      out_of_amount_range: false,
       from_cache: false,
     };
   }
 
   const numericAmount = Number(amount || 0);
   const roleSpread = await getCachedRoleSpread(userId);
-  const cacheKey = `${LIVE_OP_CACHE_PREFIX}${op}`;
+  const cacheKey = `${LIVE_OP_CACHE_PREFIX}${op}:${circleCacheKey}`;
 
   // Use Redis cache when reading from default pool (skip inside active uncommitted write TX or bypassCache)
   let baseData = null;
@@ -838,28 +1384,22 @@ async function getUserLiveOperatorStats({
   }
 
   if (!baseData) {
-    const [vendorRes, [liveCircleMaxRows], [switchRows], [stockAggRows]] = await Promise.all([
+    let stockWhereSql = "UPPER(TRIM(operator)) = ? AND status = 'ACTIVE'";
+    const stockParams = [op];
+    if (normCircleId) {
+      const aliases = expandCircleAliases(normCircleId);
+      const placeholders = aliases.map(() => '?').join(', ');
+      stockWhereSql += ` AND UPPER(TRIM(circle)) IN (${placeholders}, 'ALL')`;
+      stockParams.push(...aliases);
+    }
+
+    const [vendorRes, [switchRows], [stockAggRows]] = await Promise.all([
       getHighestMarginHealthyVendors({
         operator: op,
-        circle: 'ALL',
+        circle: normCircleId || 'ALL',
         amount: 0,
         executor,
       }),
-      executor
-        .execute(
-          `SELECT COALESCE(MAX(COALESCE(vlm.vendor_margin, vom.vendor_margin_percent, 0)), 0) AS max_vendor_margin
-           FROM vendors v
-           LEFT JOIN vendor_operator_margins vom
-             ON vom.vendor_id = v.id AND UPPER(TRIM(vom.operator_code)) = ?
-           LEFT JOIN vendor_live_margins vlm
-             ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = ?
-           WHERE v.is_active = 1
-             AND COALESCE(v.is_deleted, 0) = 0
-             AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
-             AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())`,
-          [op, op]
-        )
-        .catch(() => [[{ max_vendor_margin: 0 }]]),
       executor
         .execute(
           'SELECT is_enabled FROM operator_switches WHERE UPPER(TRIM(operator_code)) = ? LIMIT 1',
@@ -873,78 +1413,138 @@ async function getUserLiveOperatorStats({
                   MIN(min_amount) AS min_amount,
                   MAX(max_amount) AS max_amount
            FROM operator_stocks
-           WHERE UPPER(TRIM(operator)) = ? AND status = 'ACTIVE'`,
-          [op]
+           WHERE ${stockWhereSql}`,
+          stockParams
         )
         .catch(() => [[]]),
     ]);
 
-    const candidates = (vendorRes.candidates || []).map((v) => ({
-      id: v.id,
-      name: v.name,
-      priority: v.priority,
-      vendor_margin: parseFloatMargin(v.vendor_margin),
-      usable_balance: Number(v.usable_balance || 0),
-      has_configured_bal:
-        Math.max(Number(v.v_bal_inr || 0), Number(v.balance_inr || 0), Number(v.vendor_balance || 0)) > 0 ||
-        Number(v.credit_bal || 0) > 0,
+    const serializedRules = (vendorRes.matchedRules || []).map((r) => ({
+      rule_id: r.rule_id || null,
+      id: r.id,
+      name: r.name,
+      priority: r.priority,
+      circle_id: r.circle_id || null,
+      min_amount: Number(r.min_amount ?? 1),
+      max_amount: Number(r.max_amount ?? 100000),
+      vendor_margin: parseFloatMargin(r.vendor_margin),
+      stock_limit: r.stock_limit !== null && r.stock_limit !== undefined ? Number(r.stock_limit) : null,
+      usable_balance: Number(r.usable_balance || 0),
+      rule_usable_stock: Number(r.rule_usable_stock || 0),
+      has_configured_bal: Boolean(r.has_configured_bal),
+      is_circle_specific: Boolean(r.is_circle_specific),
     }));
 
-    const maxAnyVendorMargin = parseFloatMargin(liveCircleMaxRows[0]?.max_vendor_margin || 0);
+    const hasExplicitStockLimit = serializedRules.some((r) => r.stock_limit !== null);
+    let explicitRuleStockTotal = 0;
+    const unCappedVendorBals = new Map();
+    for (const r of serializedRules) {
+      if (r.stock_limit !== null) {
+        explicitRuleStockTotal += Math.max(0, Number(r.rule_usable_stock || 0));
+      } else if (!unCappedVendorBals.has(r.id)) {
+        unCappedVendorBals.set(r.id, Math.max(0, Number(r.usable_balance || 0)));
+      }
+    }
+    const distinctVendorBalance = Array.from(unCappedVendorBals.values()).reduce(
+      (sum, val) => sum + val,
+      0
+    );
+
     const stockAgg = stockAggRows[0] || {};
     const totalOpStock = Number(Number(stockAgg.total_stock || 0).toFixed(2));
     const maxStockMargin = parseFloatMargin(stockAgg.max_stock_margin || 0);
-    const totalVendorBalance = Number(
-      candidates.reduce((sum, v) => sum + Math.max(0, Number(v.usable_balance || 0)), 0).toFixed(2)
+    const totalVendorBalance = Number((explicitRuleStockTotal + distinctVendorBalance).toFixed(2));
+    const availableStock = hasExplicitStockLimit
+      ? totalVendorBalance
+      : totalOpStock > 0
+      ? totalOpStock
+      : totalVendorBalance;
+
+    const maxAnyVendorMargin = serializedRules.reduce(
+      (max, r) => Math.max(max, parseFloatMargin(r.vendor_margin)),
+      0
     );
-    const availableStock = totalOpStock > 0 ? totalOpStock : totalVendorBalance;
+
+    const ruleMinAmount =
+      serializedRules.length > 0
+        ? serializedRules.reduce((m, r) => Math.min(m, Number(r.min_amount ?? 1)), Infinity)
+        : null;
+    const ruleMaxAmount =
+      serializedRules.length > 0
+        ? serializedRules.reduce((m, r) => Math.max(m, Number(r.max_amount ?? 100000)), 0)
+        : null;
+
     const isEnabled = switchRows.length > 0 ? Boolean(switchRows[0].is_enabled) : true;
 
     baseData = {
       operator_id: op,
       operator_name: OPERATOR_DISPLAY_NAMES[op] || op,
-      candidates,
+      circle_id: normCircleId,
+      rules: serializedRules,
+      candidates: serializedRules,
       max_any_vendor_margin: maxAnyVendorMargin,
       max_stock_margin: maxStockMargin,
       available_stock: availableStock,
       admin_status: isEnabled ? 'Active' : 'Down',
       is_enabled: isEnabled,
       min_amount:
-        stockAgg.min_amount !== null && stockAgg.min_amount !== undefined
+        ruleMinAmount !== null && Number.isFinite(ruleMinAmount)
+          ? Number(ruleMinAmount)
+          : stockAgg.min_amount !== null && stockAgg.min_amount !== undefined
           ? Number(stockAgg.min_amount)
           : 10,
       max_amount:
-        stockAgg.max_amount !== null && stockAgg.max_amount !== undefined
+        ruleMaxAmount !== null && ruleMaxAmount > 0
+          ? Number(ruleMaxAmount)
+          : stockAgg.max_amount !== null && stockAgg.max_amount !== undefined
           ? Number(stockAgg.max_amount)
           : 5000,
     };
 
-    if (!bypassCache) {
+    if (!bypassCache && executor === pool) {
       await safeRedisSetEx(cacheKey, LIVE_OP_STATS_TTL_SECONDS, JSON.stringify(baseData));
     }
   }
 
-  const allCandidates = baseData.candidates || [];
-  const hasAnyBalTracking = allCandidates.some((c) => c.has_configured_bal);
-  const fundedForAmount =
+  const allRules = Array.isArray(baseData.rules) ? baseData.rules : baseData.candidates || [];
+  const amountMatchedRules =
     numericAmount > 0
-      ? allCandidates.filter((c) =>
-          c.has_configured_bal ? c.usable_balance >= numericAmount : !hasAnyBalTracking
-        )
-      : allCandidates;
+      ? allRules.filter((r) => {
+          const minA = Number(r.min_amount ?? 1);
+          const maxA = Number(r.max_amount ?? 100000);
+          return numericAmount >= minA && numericAmount <= maxA;
+        })
+      : allRules;
 
-  const bestVendor = fundedForAmount[0] || null;
-  const maxFundedVendorMargin = fundedForAmount.reduce(
+  const hasAnyBalTracking = amountMatchedRules.some(
+    (r) => r.has_configured_bal || r.stock_limit !== null
+  );
+  const fundedRulesForAmount =
+    numericAmount > 0
+      ? amountMatchedRules.filter((r) => {
+          if (r.stock_limit !== null && r.stock_limit !== undefined) {
+            return Number(r.rule_usable_stock || 0) >= numericAmount;
+          }
+          if (r.has_configured_bal) {
+            return Number(r.usable_balance || 0) >= numericAmount;
+          }
+          return !hasAnyBalTracking;
+        })
+      : amountMatchedRules;
+
+  const bestVendor = fundedRulesForAmount[0] || null;
+  const maxFundedVendorMargin = fundedRulesForAmount.reduce(
     (max, v) => Math.max(max, parseFloatMargin(v.vendor_margin)),
     0
   );
-  const effectiveVendorMargin =
-    maxFundedVendorMargin > 0 ? maxFundedVendorMargin : Number(baseData.max_any_vendor_margin || 0);
 
+  // When an explicit amount is given and amount-matched rules exist, strictly use their highest margin
   const highestActiveVendorMargin =
-    effectiveVendorMargin > 0
-      ? Number(effectiveVendorMargin.toFixed(4))
-      : Number(parseFloatMargin(baseData.max_stock_margin || 0).toFixed(4));
+    numericAmount > 0 && amountMatchedRules.length > 0
+      ? Number(maxFundedVendorMargin.toFixed(4))
+      : maxFundedVendorMargin > 0
+      ? Number(maxFundedVendorMargin.toFixed(4))
+      : Number(parseFloatMargin(baseData.max_any_vendor_margin || baseData.max_stock_margin || 0).toFixed(4));
 
   const availableMargin = Math.max(
     0,
@@ -954,6 +1554,7 @@ async function getUserLiveOperatorStats({
   return {
     operator_id: op,
     operator_name: baseData.operator_name,
+    circle_id: normCircleId,
     role_spread: roleSpread,
     highest_vendor_margin: highestActiveVendorMargin,
     available_margin: availableMargin,
@@ -964,7 +1565,9 @@ async function getUserLiveOperatorStats({
     max_amount: Number(baseData.max_amount ?? 5000),
     best_vendor: bestVendor,
     insufficient_vendor_balance:
-      numericAmount > 0 && allCandidates.length > 0 && fundedForAmount.length === 0,
+      numericAmount > 0 && amountMatchedRules.length > 0 && fundedRulesForAmount.length === 0,
+    out_of_amount_range:
+      numericAmount > 0 && allRules.length > 0 && amountMatchedRules.length === 0,
     from_cache: fromCache,
   };
 }
@@ -1374,6 +1977,13 @@ async function deleteUserRequiredMargin({ userId, ruleId }) {
 }
 
 module.exports = {
+  normalizeRuleCircleId,
+  ruleCircleMatchesQuery,
+  formatVendorMarginRuleRow,
+  listVendorMarginRules,
+  createVendorMarginRule,
+  updateVendorMarginRule,
+  deleteVendorMarginRule,
   getVendorEffectiveBalance,
   ensureVendorMarginProtectionSchema,
   getBlockBelowSpreadSetting,

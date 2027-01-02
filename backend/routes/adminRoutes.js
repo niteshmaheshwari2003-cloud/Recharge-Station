@@ -3528,13 +3528,22 @@ router.get('/dashboard-summary', async (req, res) => {
         .catch(() => [[]]),
       pool
         .execute(
-          `SELECT UPPER(TRIM(vom.operator_code)) AS operator,
-                  COALESCE(AVG(vom.vendor_margin_percent), 0) AS avg_margin_percent,
-                  COALESCE(SUM(GREATEST(COALESCE(NULLIF(v.balance_inr, 0), v.v_bal_inr, 0), 0)), 0) AS available_amount
-           FROM vendor_operator_margins vom
-           JOIN vendors v ON v.id = vom.vendor_id
-           WHERE v.is_active = 1 AND vom.is_enabled = 1
-           GROUP BY UPPER(TRIM(vom.operator_code))`
+          `SELECT UPPER(TRIM(t.operator_id)) AS operator,
+                  COALESCE(MAX(t.max_vendor_margin), 0) AS avg_margin_percent,
+                  COALESCE(SUM(t.vendor_bal), 0) AS available_amount
+           FROM (
+             SELECT UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))) AS operator_id,
+                    vom.vendor_id,
+                    MAX(COALESCE(vom.vendor_margin, vom.vendor_margin_percent, 0)) AS max_vendor_margin,
+                    GREATEST(COALESCE(NULLIF(v.balance_inr, 0), v.v_bal_inr, 0), 0) AS vendor_bal
+             FROM vendor_operator_margins vom
+             JOIN vendors v ON v.id = vom.vendor_id
+             WHERE v.is_active = 1
+               AND COALESCE(v.is_deleted, 0) = 0
+               AND COALESCE(vom.is_active, vom.is_enabled, 1) = 1
+             GROUP BY UPPER(TRIM(COALESCE(NULLIF(vom.operator_id, ''), vom.operator_code))), vom.vendor_id, v.balance_inr, v.v_bal_inr
+           ) t
+           GROUP BY UPPER(TRIM(t.operator_id))`
         )
         .catch(() => [[]]),
       pool

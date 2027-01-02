@@ -311,7 +311,11 @@ async function finalizeTransaction(
 
       if (!alreadyLockedSnapshot && effectiveVendorId && operatorCode) {
         const [vMarginRows] = await conn.execute(
-          'SELECT vendor_margin_percent FROM vendor_operator_margins WHERE vendor_id = ? AND operator_code = ? LIMIT 1',
+          `SELECT COALESCE(vendor_margin, vendor_margin_percent, 0) AS vendor_margin_percent
+           FROM vendor_operator_margins
+           WHERE vendor_id = ? AND UPPER(TRIM(COALESCE(NULLIF(operator_id, ''), operator_code))) = ?
+           ORDER BY COALESCE(vendor_margin, vendor_margin_percent, 0) DESC, id ASC
+           LIMIT 1`,
           [effectiveVendorId, operatorCode]
         );
         const dbVendorPct =

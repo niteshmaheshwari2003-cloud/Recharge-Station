@@ -39,7 +39,8 @@ export default function AdminSwitchesSection({
       );
       const nextDrafts = {};
       for (const row of list) {
-        nextDrafts[`${row.vendor_id}-${row.operator_code}`] = String(row.vendor_margin_percent);
+        const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
+        nextDrafts[key] = String(row.vendor_margin_percent);
       }
       setMarginDrafts(nextDrafts);
       setRoutingAlerts(alertsRes.data.alerts || []);
@@ -114,18 +115,19 @@ export default function AdminSwitchesSection({
   }
 
   async function handleSaveVendorMargin(row) {
-    const key = `${row.vendor_id}-${row.operator_code}`;
+    const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
     setSavingKey(`vm-${key}`);
     onBanner?.({ type: '', text: '' });
     try {
       const { data } = await client.put('/admin/vendor-margins', {
+        rule_id: row.id || undefined,
         vendor_id: row.vendor_id,
         operator_code: row.operator_code,
         vendor_margin_percent: Number(marginDrafts[key]),
       });
       setVendorMargins((prev) =>
         prev.map((item) =>
-          item.vendor_id === row.vendor_id && item.operator_code === row.operator_code
+          (row.id ? item.id === row.id : item.vendor_id === row.vendor_id && item.operator_code === row.operator_code)
             ? data.vendor_margin
             : item
         )
@@ -142,18 +144,19 @@ export default function AdminSwitchesSection({
   }
 
   async function handleToggleVendorMargin(row) {
-    const key = `${row.vendor_id}-${row.operator_code}`;
+    const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
     setSavingKey(`vm-${key}`);
     onBanner?.({ type: '', text: '' });
     try {
       const { data } = await client.put('/admin/vendor-margins', {
+        rule_id: row.id || undefined,
         vendor_id: row.vendor_id,
         operator_code: row.operator_code,
         is_enabled: !row.is_enabled,
       });
       setVendorMargins((prev) =>
         prev.map((item) =>
-          item.vendor_id === row.vendor_id && item.operator_code === row.operator_code
+          (row.id ? item.id === row.id : item.vendor_id === row.vendor_id && item.operator_code === row.operator_code)
             ? data.vendor_margin
             : item
         )
@@ -166,17 +169,18 @@ export default function AdminSwitchesSection({
   }
 
   async function handleResetCooldown(row) {
-    const key = `${row.vendor_id}-${row.operator_code}`;
+    const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
     setSavingKey(`reset-${key}`);
     onBanner?.({ type: '', text: '' });
     try {
       const { data } = await client.post('/admin/vendor-margins/reset-cooldown', {
+        rule_id: row.id || undefined,
         vendor_id: row.vendor_id,
         operator_code: row.operator_code,
       });
       setVendorMargins((prev) =>
         prev.map((item) =>
-          item.vendor_id === row.vendor_id && item.operator_code === row.operator_code
+          (row.id ? item.id === row.id : item.vendor_id === row.vendor_id && item.operator_code === row.operator_code)
             ? data.vendor_margin
             : item
         )
@@ -461,11 +465,16 @@ export default function AdminSwitchesSection({
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {vendorMargins.map((row) => {
-                  const key = `${row.vendor_id}-${row.operator_code}`;
+                  const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
                   return (
                     <tr key={key} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-slate-900">
                         #{row.vendor_id} {row.vendor_name}
+                        {row.circle_id && (
+                          <div className="text-[11px] font-normal text-slate-500">
+                            {row.circle_id} · ₹{row.min_amount}–₹{row.max_amount}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-bold text-slate-800">{row.operator_code}</td>
                       <td className="px-4 py-3">

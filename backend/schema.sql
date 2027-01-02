@@ -371,13 +371,21 @@ CREATE TABLE IF NOT EXISTS fund_requests (
 CREATE TABLE IF NOT EXISTS vendor_operator_margins (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   vendor_id BIGINT UNSIGNED NOT NULL,
+  operator_id VARCHAR(32) NOT NULL,
   operator_code VARCHAR(32) NOT NULL,
+  circle_id VARCHAR(80) NULL DEFAULT NULL,
+  min_amount DECIMAL(12, 2) NOT NULL DEFAULT 1.00,
+  max_amount DECIMAL(12, 2) NOT NULL DEFAULT 100000.00,
+  vendor_margin DECIMAL(6, 4) NOT NULL DEFAULT 0.0000,
   vendor_margin_percent DECIMAL(8, 4) NOT NULL DEFAULT 0.0000,
+  stock_limit DECIMAL(15, 2) NULL DEFAULT NULL,
   consecutive_failures INT NOT NULL DEFAULT 0,
   cooldown_until DATETIME NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY uniq_vendor_operator (vendor_id, operator_code),
+  INDEX idx_vom_vendor (vendor_id),
+  INDEX idx_vom_slab_lookup (vendor_id, operator_id, circle_id, min_amount, max_amount, is_active),
   INDEX idx_vom_operator_margin (operator_code, is_enabled, vendor_margin_percent),
   CONSTRAINT fk_vom_vendor FOREIGN KEY (vendor_id) REFERENCES vendors(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

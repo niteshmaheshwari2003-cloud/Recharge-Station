@@ -23,7 +23,8 @@ export default function AdminRequiredMarginSection({ onBanner }) {
 
       const drafts = {};
       for (const row of vmList) {
-        drafts[`${row.vendor_id}-${row.operator_code}`] = String(row.vendor_margin_percent ?? 0);
+        const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
+        drafts[key] = String(row.vendor_margin_percent ?? 0);
       }
       setDraftMargins(drafts);
 
@@ -44,11 +45,12 @@ export default function AdminRequiredMarginSection({ onBanner }) {
   }, [loadData]);
 
   async function handleSaveVendorMargin(row) {
-    const key = `${row.vendor_id}-${row.operator_code}`;
+    const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
     setSavingKey(key);
     onBanner?.({ type: '', text: '' });
     try {
       await client.put('/admin/vendor-margins', {
+        rule_id: row.id || undefined,
         vendor_id: row.vendor_id,
         operator_code: row.operator_code,
         vendor_margin_percent: Number(draftMargins[key] || 0),
@@ -123,7 +125,7 @@ export default function AdminRequiredMarginSection({ onBanner }) {
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {vendorMargins.map((row) => {
-                  const key = `${row.vendor_id}-${row.operator_code}`;
+                  const key = row.id ? String(row.id) : `${row.vendor_id}-${row.operator_code}`;
                   const vPct = Number(draftMargins[key] ?? row.vendor_margin_percent ?? 0);
                   const rPct = Number(retailerMargins[row.operator_code] || 0);
                   const spread = Math.round((vPct - rPct) * 100) / 100;
@@ -133,6 +135,11 @@ export default function AdminRequiredMarginSection({ onBanner }) {
                     <tr key={key} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-semibold text-slate-900">
                         {row.vendor_name}
+                        {row.circle_id && (
+                          <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                            {row.circle_id}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-bold text-slate-700">{row.operator_code}</td>
                       <td className="px-4 py-3">

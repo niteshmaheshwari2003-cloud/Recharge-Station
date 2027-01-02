@@ -181,11 +181,12 @@ async function executeRechargeRequest({
     const cleanCircle =
       typeof circle === 'string' && circle.trim() !== '' ? circle.trim().slice(0, 50) : null;
 
-    // Fast pre-DB-transaction check using Redis-cached live operator stats & Priority 1 > 2 > 3 required margin
+    // Fast pre-DB-transaction check using Redis-cached live operator+circle stats & Priority 1 > 2 > 3 required margin
     const [liveOpStats, ruleOutcome] = await Promise.all([
       getUserLiveOperatorStats({
         userId,
         operatorId: operatorCode,
+        circleId: cleanCircle || null,
         amount: cleanAmount,
       }),
       (async () => {

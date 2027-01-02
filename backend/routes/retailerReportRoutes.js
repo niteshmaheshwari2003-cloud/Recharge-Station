@@ -1707,13 +1707,21 @@ router.get('/margin-settings', handleGetMarginSettings);
 router.put('/margin-settings', handlePutMarginSettings);
 router.get('/live-operator-stats', async (req, res) => {
   const op = req.query.operator_id ?? req.query.operator ?? '';
+  const circleId = req.query.circle_id ?? req.query.circle ?? null;
+  const amount = Number(req.query.amount || 0);
   try {
-    const stats = await getUserLiveOperatorStats({ userId: req.user.id, operatorId: op });
+    const stats = await getUserLiveOperatorStats({
+      userId: req.user.id,
+      operatorId: op,
+      circleId,
+      amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+    });
     return res.status(200).json({
       status: 'OK',
       stats: {
         operator_id: stats.operator_id,
         operator_name: stats.operator_name,
+        circle_id: stats.circle_id,
         available_margin: stats.available_margin,
         available_stock: stats.available_stock,
         admin_status: stats.admin_status,

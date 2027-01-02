@@ -108,18 +108,25 @@ router.get('/retailer/stocks', verifyToken, requireKycApproved, async (req, res)
 router.get('/retailer/stocks/match', verifyToken, requireKycApproved, async (req, res) => {
   try {
     const operator = req.query.operator;
-    const circle = req.query.circle || null;
+    const circle = req.query.circle || req.query.circle_id || null;
+    const amount = Number(req.query.amount || 0);
     if (!operator || String(operator).trim() === '') {
       return res.status(200).json({ status: 'OK', match: null });
     }
     const [slotMatch, liveStats] = await Promise.all([
       findMatchingActiveStock({ operator, circle }),
-      getUserLiveOperatorStats({ userId: req.user.id, operatorId: operator }),
+      getUserLiveOperatorStats({
+        userId: req.user.id,
+        operatorId: operator,
+        circleId: circle,
+        amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+      }),
     ]);
     const match = {
       ...(slotMatch || {}),
       operator: liveStats.operator_id,
       operator_name: liveStats.operator_name,
+      circle_id: liveStats.circle_id,
       available_margin: liveStats.available_margin,
       user_margin: liveStats.available_margin,
       margin_percent: liveStats.available_margin,
