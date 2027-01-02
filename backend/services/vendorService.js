@@ -7,7 +7,7 @@ async function getActivePrimaryVendor() {
   const [rows] = await pool.execute(
     `SELECT id, name, api_url, status_check_url, api_key, priority
      FROM vendors
-     WHERE is_active = 1
+     WHERE is_active = 1 AND COALESCE(is_deleted, 0) = 0
      ORDER BY priority ASC, id ASC
      LIMIT 1`
   );
@@ -39,7 +39,7 @@ async function getVendorForOperator(operatorCode) {
         const [vendorRows] = await pool.execute(
           `SELECT id, name, api_url, status_check_url, api_key, priority
            FROM vendors
-           WHERE id = ? AND is_active = 1
+           WHERE id = ? AND is_active = 1 AND COALESCE(is_deleted, 0) = 0
            LIMIT 1`,
           [vendorId]
         );
@@ -194,6 +194,12 @@ async function ensureVendorConfigSchema() {
       }
       if (!existing.has('balance_post_params')) {
         alterParts.push('ADD COLUMN balance_post_params TEXT NULL AFTER balance_response_type');
+      }
+      if (!existing.has('is_deleted')) {
+        alterParts.push('ADD COLUMN is_deleted TINYINT(1) NOT NULL DEFAULT 0 AFTER is_active');
+      }
+      if (!existing.has('deleted_at')) {
+        alterParts.push('ADD COLUMN deleted_at DATETIME NULL AFTER is_deleted');
       }
 
       if (alterParts.length > 0) {

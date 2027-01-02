@@ -3,6 +3,7 @@ const {
   getHighestMarginHealthyVendors,
   getAutoSwitchHighestMarginSetting,
 } = require('./vendorMarginService');
+const { ensureVendorConfigSchema } = require('./vendorService');
 
 const DEFAULT_OPERATORS = ['JIO', 'AIRTEL', 'VI', 'BSNL'];
 let routingRulesEnsurePromise = null;
@@ -63,6 +64,7 @@ async function fetchEligibleVendorById(vendorId, operatorCode, { ignoreCooldown 
        ON vom.vendor_id = v.id AND vom.operator_code = ?
      WHERE v.id = ?
        AND v.is_active = 1
+       AND COALESCE(v.is_deleted, 0) = 0
        AND COALESCE(vom.is_enabled, 1) = 1
        ${ignoreCooldown ? '' : 'AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())'}
      LIMIT 1`,
@@ -85,6 +87,7 @@ async function fetchNextPriorityVendor(operatorCode, excludeVendorIds = []) {
      LEFT JOIN vendor_operator_margins vom
        ON vom.vendor_id = v.id AND vom.operator_code = ?
      WHERE v.is_active = 1
+       AND COALESCE(v.is_deleted, 0) = 0
        AND COALESCE(vom.is_enabled, 1) = 1
        AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
        ${excludeSql}
@@ -139,6 +142,7 @@ async function selectVendorForRecharge(operatorCode) {
        LEFT JOIN vendor_operator_margins vom
          ON vom.vendor_id = v.id AND vom.operator_code = ?
        WHERE v.is_active = 1
+         AND COALESCE(v.is_deleted, 0) = 0
          AND COALESCE(vom.is_enabled, 1) = 1
          AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
        ORDER BY COALESCE(vom.vendor_margin_percent, 0) DESC, v.priority ASC, v.id ASC
@@ -419,6 +423,7 @@ async function buildRoutingPlan({
   const blockedIds = blockOutcome.blockedVendorIds;
 
   await ensureRoutingRulesTable();
+  await ensureVendorConfigSchema();
   const numericAmount = Number(amount);
   const hasValidAmount = Number.isFinite(numericAmount) && numericAmount > 0;
   if (op && hasValidAmount) {
@@ -435,6 +440,7 @@ async function buildRoutingPlan({
          AND ? >= rr.min_amount
          AND ? <= rr.max_amount
          AND v.is_active = 1
+         AND COALESCE(v.is_deleted, 0) = 0
          AND COALESCE(vom.is_enabled, 1) = 1
        ORDER BY rr.priority ASC,
                 CASE WHEN LOWER(rr.circle) = LOWER(?) AND LOWER(rr.circle) <> 'all' THEN 0 ELSE 1 END,

@@ -152,10 +152,11 @@ function resolveVendorBalanceUrl(vendor) {
 
 router.get('/failed-alerts', async (req, res) => {
   try {
+    await ensureVendorConfigSchema();
     const [inactiveRows] = await pool.execute(
       `SELECT id, name, priority, is_active, updated_at
        FROM vendors
-       WHERE is_active = 0
+       WHERE is_active = 0 AND COALESCE(is_deleted, 0) = 0
        ORDER BY priority ASC, id ASC`
     );
 
@@ -164,6 +165,7 @@ router.get('/failed-alerts', async (req, res) => {
        FROM transactions t
        JOIN vendors v ON v.id = t.vendor_id
        WHERE t.status = 'FAILED'
+         AND COALESCE(v.is_deleted, 0) = 0
          AND t.created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
        GROUP BY v.id, v.name, v.is_active
        ORDER BY failed_count DESC`
@@ -417,6 +419,7 @@ router.get('/', async (req, res) => {
     const [rows] = await pool.execute(
       `SELECT ${VENDOR_SELECT_COLUMNS}
        FROM vendors
+       WHERE COALESCE(is_deleted, 0) = 0
        ORDER BY priority ASC, id ASC`
     );
 
@@ -449,7 +452,7 @@ router.get('/:id', async (req, res) => {
   try {
     await ensureVendorConfigSchema();
     const [rows] = await pool.execute(
-      `SELECT ${VENDOR_SELECT_COLUMNS} FROM vendors WHERE id = ? LIMIT 1`,
+      `SELECT ${VENDOR_SELECT_COLUMNS} FROM vendors WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1`,
       [vendorId]
     );
     if (rows.length === 0) {
@@ -1272,19 +1275,75 @@ router.delete('/:id', async (req, res) => {
   }
 
   try {
-    const [result] = await pool.execute('DELETE FROM vendors WHERE id = ?', [vendorId]);
-    if (result.affectedRows === 0) {
+    await ensureVendorConfigSchema();
+    const [vendorRows] = await pool.execute(
+      'SELECT id, name FROM vendors WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1',
+      [vendorId]
+    );
+    if (vendorRows.length === 0) {
       return res.status(404).json({
         status: 'NOT_FOUND',
         message: 'Vendor not found',
       });
     }
+    const vendor = vendorRows[0];
 
+    const [[txnCnt], [attemptCnt], [vTxnCnt], [rechargesCnt], [vLedgerCnt]] = await Promise.all([
+      pool
+        .execute('SELECT COUNT(*) AS cnt FROM transactions WHERE vendor_id = ?', [vendorId])
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute('SELECT COUNT(*) AS cnt FROM transaction_attempts WHERE vendor_id = ?', [vendorId])
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute('SELECT COUNT(*) AS cnt FROM vendor_transactions WHERE vendor_id = ?', [vendorId])
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute('SELECT COUNT(*) AS cnt FROM recharges WHERE vendor_id = ?', [vendorId])
+        .catch(() => [[{ cnt: 0 }]]),
+      pool
+        .execute('SELECT COUNT(*) AS cnt FROM vendor_ledger WHERE vendor_id = ?', [vendorId])
+        .catch(() => [[{ cnt: 0 }]]),
+    ]);
+
+    const linkedRecords =
+      Number(txnCnt[0]?.cnt || 0) +
+      Number(attemptCnt[0]?.cnt || 0) +
+      Number(vTxnCnt[0]?.cnt || 0) +
+      Number(rechargesCnt[0]?.cnt || 0) +
+      Number(vLedgerCnt[0]?.cnt || 0);
+
+    if (linkedRecords > 0) {
+      await pool.execute(
+        'UPDATE vendors SET is_deleted = 1, is_active = 0, deleted_at = NOW() WHERE id = ?',
+        [vendorId]
+      );
+      await pool
+        .execute('UPDATE vendor_operator_margins SET is_enabled = 0 WHERE vendor_id = ?', [vendorId])
+        .catch(() => {});
+      await pool
+        .execute('UPDATE vendor_live_margins SET is_enabled = 0 WHERE vendor_id = ?', [vendorId])
+        .catch(() => {});
+
+      emitStockUpdated({ action: 'vendor_archived', vendor_id: vendorId }).catch(() => {});
+
+      return res.status(200).json({
+        status: 'OK',
+        deleted_type: 'SOFT',
+        linked_records: linkedRecords,
+        message: `Vendor "${vendor.name}" has ${linkedRecords} historical transaction/ledger record(s), so it was archived and hidden from Vendor List & routing while preserving reports.`,
+        id: vendorId,
+      });
+    }
+
+    await pool.execute('DELETE FROM vendors WHERE id = ?', [vendorId]);
     emitStockUpdated({ action: 'vendor_deleted', vendor_id: vendorId }).catch(() => {});
 
     return res.status(200).json({
       status: 'OK',
-      message: 'Vendor deleted',
+      deleted_type: 'HARD',
+      linked_records: 0,
+      message: `Vendor "${vendor.name}" had no transactions and was permanently deleted.`,
       id: vendorId,
     });
   } catch (err) {

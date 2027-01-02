@@ -553,6 +553,7 @@ async function getHighestMarginHealthyVendors({
        ON vom.vendor_id = v.id
       AND UPPER(TRIM(vom.operator_code)) = ?
      WHERE v.is_active = 1
+       AND COALESCE(v.is_deleted, 0) = 0
      ORDER BY v.priority ASC, v.id ASC`,
     [
       op,
@@ -728,6 +729,7 @@ async function getUserRequiredMarginProfile(userId) {
        LEFT JOIN vendor_live_margins vlm
          ON vlm.vendor_id = v.id AND UPPER(TRIM(vlm.operator_code)) = UPPER(TRIM(vom.operator_code))
        WHERE v.is_active = 1
+         AND COALESCE(v.is_deleted, 0) = 0
          AND COALESCE(vlm.is_enabled, vom.is_enabled, 1) = 1
          AND (vom.cooldown_until IS NULL OR vom.cooldown_until <= NOW())
        GROUP BY UPPER(TRIM(vom.operator_code))`

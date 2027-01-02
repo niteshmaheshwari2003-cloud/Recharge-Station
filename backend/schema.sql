@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS vendors (
   webhook_secret VARCHAR(255) NULL,
   priority INT NOT NULL DEFAULT 1,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
+  is_deleted TINYINT(1) NOT NULL DEFAULT 0,
+  deleted_at DATETIME NULL,
   remark VARCHAR(255) NULL,
   vendor_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
   balance_inr DECIMAL(15, 2) NOT NULL DEFAULT 0.00,

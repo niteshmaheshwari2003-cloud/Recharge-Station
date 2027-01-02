@@ -17,6 +17,8 @@ export default function AdminVendorListSection({
   const [togglingId, setTogglingId] = useState(null);
   const [txnModalVendor, setTxnModalVendor] = useState(null);
   const [settingsVendor, setSettingsVendor] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deletingVendor, setDeletingVendor] = useState(false);
   const [settingsForm, setSettingsForm] = useState({
     priority: 1,
     low_bal_alert: 1000,
@@ -96,6 +98,28 @@ export default function AdminVendorListSection({
     }
   }
 
+  async function handleConfirmDeleteVendor() {
+    if (!deleteTarget) return;
+    setDeletingVendor(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.delete(`/admin/vendors/${deleteTarget.id}`);
+      onBanner?.({
+        type: 'success',
+        text: data?.message || `Deleted vendor ${deleteTarget.name}.`,
+      });
+      setDeleteTarget(null);
+      await onDataUpdated?.();
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, `Failed to delete vendor ${deleteTarget.name}`),
+      });
+    } finally {
+      setDeletingVendor(false);
+    }
+  }
+
   return (
     <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
       <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -140,7 +164,29 @@ export default function AdminVendorListSection({
                 const hasMismatch = Math.abs(diff) > 0.01;
                 const hasCredit = Number(v.credit_bal || 0) > 0;
 
-                return (
+                async function handleConfirmDeleteVendor() {
+    if (!deleteTarget) return;
+    setDeletingVendor(true);
+    onBanner?.({ type: '', text: '' });
+    try {
+      const { data } = await client.delete(`/admin/vendors/${deleteTarget.id}`);
+      onBanner?.({
+        type: 'success',
+        text: data?.message || `Deleted vendor ${deleteTarget.name}.`,
+      });
+      setDeleteTarget(null);
+      await onDataUpdated?.();
+    } catch (err) {
+      onBanner?.({
+        type: 'error',
+        text: getApiErrorMessage(err, `Failed to delete vendor ${deleteTarget.name}`),
+      });
+    } finally {
+      setDeletingVendor(false);
+    }
+  }
+
+  return (
                   <tr key={v.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3 font-mono font-bold text-slate-700 whitespace-nowrap">
                       #{v.id}
@@ -257,6 +303,30 @@ export default function AdminVendorListSection({
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-sm font-bold text-slate-700 hover:bg-slate-100"
                         >
                           ⚙
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(v)}
+                          title="Delete Vendor"
+                          aria-label="Delete Vendor"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="h-4 w-4"
+                          >
+                            <path d="M3 6h18" />
+                            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                            <path d="M10 11v6" />
+                            <path d="M14 11v6" />
+                          </svg>
                         </button>
                       </div>
                     </td>
@@ -410,6 +480,40 @@ export default function AdminVendorListSection({
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 px-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-slate-200 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">Delete Vendor</h3>
+            <p className="text-sm text-slate-700">
+              Are you sure you want to delete vendor <strong>{deleteTarget.name}</strong>?
+            </p>
+            <p className="text-xs text-slate-500">
+              If this vendor has no transactions, it will be permanently deleted. If historical
+              transactions or ledger records exist, it will be archived and hidden from active
+              routing while keeping reports intact.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deletingVendor}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingVendor}
+                onClick={handleConfirmDeleteVendor}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingVendor ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
           </div>
         </div>
       )}

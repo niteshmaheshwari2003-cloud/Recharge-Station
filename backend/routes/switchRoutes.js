@@ -51,6 +51,7 @@ router.get('/switches', async (req, res) => {
     const [vendorRows] = await pool.execute(
       `SELECT id, name, api_url, priority, is_active
        FROM vendors
+       WHERE COALESCE(is_deleted, 0) = 0
        ORDER BY priority ASC, id ASC`
     );
 
@@ -338,6 +339,7 @@ router.get('/vendor-margins', async (req, res) => {
               v.balance_inr, v.v_bal_inr
        FROM vendor_operator_margins vom
        JOIN vendors v ON v.id = vom.vendor_id
+       WHERE COALESCE(v.is_deleted, 0) = 0
        ORDER BY vom.operator_code ASC, vom.vendor_margin_percent DESC, v.priority ASC, v.id ASC`
     );
     const [blockBelowSpread, autoSwitchHighest, unacknowledgedDropCount] = await Promise.all([
